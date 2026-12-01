@@ -237,4 +237,4 @@ The brief allows AI tools, so I used one: **Claude, through Claude Code**, worki
 
 **What I verified myself.** I built and ran the whole system, used it in two browsers (dispatcher and technician) and checked: the required flow, the notifications for each action, a server restart with pages open, a server outage with the Agent buffering events, the permission checks, and Web Push. The unit tests (31) and the end-to-end script (`scripts/e2e-check.js`) were run on a fresh clone of the repository.
 
-**What I would still do before production** is listed in section 9 under "Known limitations".
+**What is still missing.** This is a home assignment, not a finished product. The things I know are not there yet (refresh tokens, rate limiting, a dead-letter queue, HTTPS in local development, automatic UI tests and a few more) are listed honestly under "Known limitations" in section 9.
