@@ -12,6 +12,13 @@ public class FieldOpsDbContext(DbContextOptions<FieldOpsDbContext> options) : Db
     public DbSet<User> Users => Set<User>();
     public DbSet<PushSubscription> PushSubscriptions => Set<PushSubscription>();
 
+    // SQL Server returns DateTime with Kind=Unspecified; force UTC so JSON gets a 'Z' and clients convert correctly.
+    protected override void ConfigureConventions(ModelConfigurationBuilder c) =>
+        c.Properties<DateTime>().HaveConversion<UtcDateTimeConverter>();
+
+    private sealed class UtcDateTimeConverter() : Microsoft.EntityFrameworkCore.Storage.ValueConversion.ValueConverter<DateTime, DateTime>(
+        v => v.ToUniversalTime(), v => DateTime.SpecifyKind(v, DateTimeKind.Utc));
+
     protected override void OnModelCreating(ModelBuilder b)
     {
         b.Entity<FieldEvent>(e =>

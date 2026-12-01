@@ -1,0 +1,198 @@
+# FieldOps – Field Event Management System: Architecture
+
+Stack: .NET 10 (ASP.NET Core, SignalR, EF Core) · SQL Server · Angular 19 · SQLite (Agent outbox).
+
+> Scope reminder: only the flow **source → Agent → server → DB → real-time dispatcher notification** is implemented end-to-end.
+> Everything else is a skeleton (interfaces, stubs, 501 endpoints) – marked **[SKELETON]** below.
+
+---
+
+## 1. System architecture
+
+```mermaid
+flowchart LR
+  subgraph Sources
+    S1[Sensor / external system]
+    S2[Manual report]
+  end
+  subgraph Agent["Agent (.NET service, HTTPS)"]
+    IN[Ingest endpoint<br/>per-source key] --> AD[Source adapters<br/>normalise payload]
+    AD --> OB[(SQLite outbox<br/>durable queue)]
+    OB --> FW[Forwarder<br/>retry + backoff]
+  end
+  subgraph Server["Central server (ASP.NET Core)"]
+    ING[POST /api/ingest/events<br/>Agent key] --> SVC[EventService<br/>+ State Machine]
+    API[REST API<br/>JWT + roles] --> SVC
+    SVC --> DB[(SQL Server)]
+    SVC --> RT[SignalR hub<br/>connected users]
+    SVC --> PUSH[IPushNotifier<br/>Web Push - SKELETON]
+  end
+  subgraph Web["Angular app"]
+    D[Dispatcher UI]
+    T[Technician UI]
+    SW[Service worker<br/>push - SKELETON]
+  end
+  S1 & S2 -->|HTTPS + X-Source-Key| IN
+  FW -->|HTTPS + X-Agent-Key, idempotent| ING
+  RT -- WebSocket --> D & T
+  D & T -- REST --> API
+  PUSH -. Web Push .-> SW
+```
+
+## 2. Components and responsibilities
+
+| Component | Responsibility | Explicitly NOT its responsibility |
+|---|---|---|
+| **Agent** | Expose an entry point to the outside world, authenticate sources, normalise payloads, never lose an accepted event, deliver to the server | Business rules, users, state, notifications |
+| **Server** | Persist, state machine, authn/authz, assignment, real-time + push notification, history | Talking to sources, parsing source formats |
+| **Angular app** | Two role-specific areas, live updates over SignalR, REST for commands | Security decisions (UX only – the server enforces) |
+| **SQL Server** | Source of truth for events, history, users, push subscriptions | – |
+
+Server layering (`src/`): `Domain` (entities, state machine – no dependencies) → `Application` (use cases, ports/interfaces) → `Infrastructure` (EF Core, hashing, push stub) → `Api` (controllers, SignalR, auth). Dependencies point inward; SignalR and Web Push are *adapters* behind `IRealtimeNotifier` / `IPushNotifier`.
+
+## 3. The Agent
+
+**Shape chosen: standalone ASP.NET Core process = HTTP ingest endpoint + SQLite outbox + background forwarder.**
+
+- **Exposure to the outside world:** `POST /ingest/{source}` over HTTPS. Each source has its own name, API key and adapter (config). One endpoint style works for sensors, other systems and manual reports.
+- **Receiving:** the event is normalised by the source's `ISourceAdapter` and written to the outbox **before** the Agent answers `202`. Acceptance therefore means "durably stored".
+- **Sending:** a background forwarder drains the outbox to `POST /api/ingest/events` with `X-Agent-Key`. Failures use exponential backoff + jitter (max 60 s). 5xx/timeouts retry; 4xx (except 408/429) is treated as a poison message and dropped with an error log **[SKELETON: dead-letter table]**.
+- **Delivery semantics:** at-least-once from Agent to server + idempotency on the server (unique `ExternalId`) = effectively-once.
+- **Adding a new source:** (a) new type of payload → one class implementing `ISourceAdapter` + one DI line; (b) another source with an existing format → only a config entry (name + key + adapter). No other code changes.
+
+**Alternatives considered for the Agent**
+
+| Option | Why not (for this task) |
+|---|---|
+| Worker service **polling/subscribing** to each source (pull model) | Needs per-source connectivity and credentials inside the Agent; the problem statement says sources *report to* the Agent, which is a push model |
+| Agent as a **message-broker consumer** (RabbitMQ/Kafka/Azure Service Bus) | Excellent durability, but adds infrastructure for tiny messages and a low volume; sources must speak the broker's protocol. Kept as the evolution path if volume or fan-in grows |
+| Serverless function (Azure Function / Lambda) | No durable local buffer when the server is down without adding a queue service; harder to run in a restricted/on-prem environment |
+
+**Agent → server transport: HTTPS REST (JSON).** Chosen because it is simple to secure (TLS + key), trivially testable with curl, passes firewalls/proxies, and the retry/idempotency logic lives in the outbox anyway. *Alternatives:* gRPC (typed, streaming – unneeded for tiny one-way messages), SignalR/WebSocket (persistent connection makes the Agent stateful toward the server; reconnect logic duplicates what the outbox already does), message broker (see above). *Trade-off:* HTTP is request/response; no back-pressure signal beyond status codes – acceptable at this volume.
+
+**Source authentication:** pre-shared per-source key, SHA-256-hashed and compared in constant time; unknown source or key → `401`. *Production hardening [SKELETON]:* keys stored hashed in a store with rotation, mTLS or HMAC-signed bodies with timestamp (replay protection), per-source rate limiting.
+
+## 4. Event State Machine
+
+```mermaid
+stateDiagram-v2
+  [*] --> New
+  New --> Assigned
+  New --> Cancelled
+  Assigned --> InProgress
+  Assigned --> Assigned: reassign
+  Assigned --> Cancelled
+  InProgress --> WaitingForInfo
+  WaitingForInfo --> InProgress
+  InProgress --> Closed
+  InProgress --> Assigned: hand back / transfer
+  WaitingForInfo --> Assigned
+  InProgress --> Cancelled
+  WaitingForInfo --> Cancelled
+  Closed --> [*]
+  Cancelled --> [*]
+```
+
+- Defined in code, in one place: `EventStateMachine` (pure, static, no I/O) – `src/FieldOps.Domain/Events/`.
+- `FieldEvent.ChangeStatus` is the only way to mutate status; it calls `EnsureCanTransition` and records an `EventStatusHistory` row (from, to, actor id/name, UTC timestamp, note). Illegal moves throw `InvalidStateTransitionException` → HTTP **409**.
+- `Closed` and `Cancelled` are terminal. Closing requires passing through `InProgress`, so work cannot be closed unseen.
+- 16 unit tests (`tests/FieldOps.Domain.Tests`): legal transitions, illegal transitions, terminal states, table completeness.
+- Concurrency: `RowVersion` on the event row (optimistic concurrency) so two simultaneous changes cannot both win.
+
+## 5. Data model
+
+```mermaid
+erDiagram
+  Users ||--o{ PushSubscriptions : has
+  Users ||--o{ Events : "assigned to (technician)"
+  Events ||--o{ EventStatusHistory : has
+  Users { guid Id PK  string Username UK  string PasswordHash  string DisplayName  string Role }
+  Events { guid Id PK  guid ExternalId UK  string Title  string Description  string Source  string Location  string Priority  string Status  guid AssignedTechnicianId FK  datetime2 CreatedAtUtc  datetime2 UpdatedAtUtc  rowversion RowVersion }
+  EventStatusHistory { bigint Id PK  guid EventId FK  string FromStatus  string ToStatus  guid ActorUserId  string ActorName  string Note  datetime2 AtUtc }
+  PushSubscriptions { guid Id PK  guid UserId FK  string Endpoint UK  string P256dh  string Auth }
+```
+
+Notes: enums stored as strings (readable, safe against reordering). `ExternalId` unique index = idempotent ingestion enforced by the database even under concurrent deliveries. Index on `(AssignedTechnicianId, Status)` for the technician's list. Schema is created with `EnsureCreated` for the exercise; production would use EF migrations. Technician *presence* is deliberately **not** persisted (see section 6).
+
+## 6. Real-time vs. notifications for offline users
+
+Two separate channels with a single decision point in `EventService`.
+
+| | Connected user (browser open) | Disconnected user (browser closed) |
+|---|---|---|
+| Mechanism | **SignalR / WebSocket** (`/hubs/events`) | **Web Push** (VAPID) via a service worker **[SKELETON]** |
+| Port | `IRealtimeNotifier` | `IPushNotifier` (stub logs the call) |
+| Addressing | Groups: `dispatchers`, `user:{id}` | Stored `PushSubscription` rows per user |
+| Latency | immediate, UI updates without refresh | handled by the browser's push service |
+
+- **How the server knows who is online:** `PresenceTracker` counts live SignalR connections per user (several tabs/devices supported). Online = ≥1 connection. In-memory is enough for one node; multiple nodes need a Redis backplane + shared presence (trade-off noted below).
+- **Transition between the modes:** the server always **persists first, notifies second**. For an assignment it sends over SignalR and, if the technician has no connection, also pushes. For new events the dispatcher role receives both channels (an open browser ignores the redundant push by design – dedupe through the notification `tag` in the full implementation). When the app reopens or SignalR reconnects, the client re-fetches state over REST, so nothing depends on any notification being delivered.
+- **Subscription storage:** the browser registers `push-sw.js`, subscribes with the VAPID public key, and posts `{endpoint, p256dh, auth}` to `POST /api/push/subscribe` (implemented), stored per user in SQL Server. Endpoints returning 404/410 are deleted.
+- **Click-through:** `notificationclick` in the service worker opens/focuses the URL sent in the payload (e.g. `/technician/events/{id}`) – implemented in `web/public/push-sw.js`.
+- **Why Web Push instead of FCM/SMS/e-mail:** standard, works with the browser closed, no third-party SDK dependency or phone numbers; FCM would be the transport underneath on Chrome anyway. *Trade-off:* iOS Safari requires the PWA to be installed; push delivery is best-effort, hence the REST re-sync.
+
+## 7. Security
+
+| Concern | Decision |
+|---|---|
+| User authentication | **JWT bearer** (60 min, HS256, issuer/audience validated). Chosen over cookies: the SPA, REST and SignalR (via `access_token` query param on the WebSocket upgrade) share one mechanism, and no CSRF surface. *Trade-offs:* token revocation needs short lifetimes/refresh tokens **[SKELETON]**; token in `sessionStorage` is exposed to XSS (mitigation: strict CSP, Angular's escaping; alternative: httpOnly cookie + BFF). |
+| Passwords | PBKDF2-SHA256, 210k iterations, per-user random salt, constant-time compare. Login errors are identical for unknown user / wrong password. |
+| Authorization | Role policies (`Dispatcher`, `Technician`) on every endpoint, enforced **on the server**. Technicians are filtered in the query (`WHERE AssignedTechnicianId = me`), and `ChangeStatus` / `history` re-check ownership (verified: other technician → 403). The Angular guards are UX only. |
+| External sources | Per-source key at the Agent (see section 3). |
+| Agent → server | Dedicated `Agent` auth scheme (`X-Agent-Key`), separate from user tokens; a leaked user token cannot ingest events and vice versa. |
+| Encryption in transit | TLS on every hop (sources→Agent, Agent→server, browser→server, WebSocket as `wss`, server→SQL Server with `Encrypt=True`). In local development the services run on plain HTTP for convenience; non-Development environments use HTTPS redirection + HSTS and TLS is terminated by Kestrel or a reverse proxy. |
+| Secrets | Dev keys live in `appsettings.json` and are labelled DEV-ONLY; production uses environment variables / a secret store. |
+| Input | Server validates ingest payloads; EF Core parameterises all SQL. |
+
+## 8. Behaviour when a component is unavailable
+
+| Failure | Behaviour |
+|---|---|
+| **Central server down** | Agent keeps accepting events (`202`), stores them in the SQLite outbox (WAL, `synchronous=FULL`), retries with backoff; on recovery they are delivered in creation order and de-duplicated by `ExternalId`. *Verified manually:* stopped the API, posted an event (`pending: 1`), restarted, `pending: 0` and the event appears. |
+| **Agent down** | Sources get connection errors and must retry (documented contract of the source). Agent restart loses nothing already accepted. Run it as a service with auto-restart; run two instances behind a load balancer only with separate outboxes (idempotency makes duplicates harmless). |
+| **SQL Server down** | Ingest returns 5xx → Agent keeps the event and retries; EF retry-on-failure covers short blips. |
+| **SignalR connection drops** | Client auto-reconnects, then re-syncs via REST. Meanwhile push (when implemented) covers the gap. |
+| **Push service unavailable** | Best-effort; the state is in the DB and visible on next load. |
+| **Notification fails after save** | The event is already committed; the failure is logged. *Known gap:* no transactional outbox on the server – a crash between commit and notify loses the notification (not the event). Fix: server-side outbox + dispatcher. |
+
+## 9. Trade-offs and technology choices
+
+| Decision | Chosen | Alternatives considered | Why / cost |
+|---|---|---|---|
+| Real-time | SignalR | Raw WebSockets, SSE, polling | Built into ASP.NET Core: groups, reconnect, transport fallback. Cost: stateful connections; scale-out needs Redis backplane |
+| Backend style | Layered monolith with ports/adapters | Microservices, CQRS/MediatR | Small domain, one team; boundaries kept clean so parts can be split later. Cost: single deployable |
+| Persistence | EF Core + SQL Server | Dapper, event sourcing | Required by the brief; history is an explicit table rather than full event sourcing – simpler to explain and query |
+| Idempotency | Agent-generated `ExternalId` + unique index | Dedupe by content hash, exactly-once broker | Cheap and DB-enforced; sources that supply their own id get end-to-end idempotency |
+| Outbox | SQLite file | Files, in-memory queue, local SQL Server | Transactional, zero-install, survives crashes |
+| Presence | In-memory | Redis / DB | Enough for one node; DB-persisted presence would be stale after a crash |
+| UI | Plain Angular standalone components + signals | NgRx, Material | Task asks for a working flow, not polish |
+| Agent keys | Config file | DB / vault | Simplicity for the exercise; hardening listed |
+
+**Known limitations (honest list):** Web Push is a stub; transfer, claim-request and notes endpoints return `501`; no refresh tokens; no rate limiting; dev secrets in config; no integration tests (only the state machine is covered); single-node presence.
+
+## 10. Bonus – Offline support for technicians (high level)
+
+**Local data on the client.** A PWA with a service worker (app shell cache) and **IndexedDB** (via Dexie) holding: the technician's assigned events (snapshot + `rowVersion`/`updatedAt`), their status history, and an **operation queue** (outbox) of pending commands. Each queued command has a client-generated `commandId` (GUID), the event id, the target status/note, the base version the user saw, and a client timestamp. Sensitive data at rest: only this user's events, encrypted with the Web Crypto API key kept non-extractable, cleared on logout.
+
+**Sync on reconnect.** Triggers: `online` event, SignalR reconnect, or Background Sync. Steps: (1) replay the queue **in order** to a new idempotent endpoint (`POST /api/sync` with the `commandId`s – the server ignores commands it has already applied); (2) pull changes since the last sync token (`GET /api/events?since=…`); (3) reconcile the local snapshot. The UI shows each item as "pending / synced / rejected".
+
+**Conflicts.** Each command carries the base version. The server re-validates against the *current* state using the same state machine:
+- *No concurrent change* → applied.
+- *Concurrent change but the command is still a legal transition* (e.g. dispatcher changed priority, technician moved to `InProgress`) → applied; fields are merged field-by-field since priority/assignment and status are different fields.
+- *Conflict on the same thing* (event was reassigned/cancelled/closed while the technician was offline, so the transition is now illegal or the technician no longer owns it) → **server wins**: command rejected with a reason, the technician sees "this event changed – your update was not applied" with the server state, and the note text is kept so it can be re-sent as a comment. Status is never force-applied against the state machine.
+- Timestamps are used for audit (`occurredAt` from the device, `receivedAt` from the server) but **not** for ordering decisions, because device clocks cannot be trusted.
+
+What changes in the system: IndexedDB + queue + service worker on the client; `commandId` idempotency, a sync endpoint, a version/`since` mechanism and history entries flagged "applied offline at …" on the server; the dispatcher view should show "last seen" for technicians since "offline" no longer means "not working".
+
+## 11. Use of AI tools and what was verified (Appendix)
+
+> **Author note – to be completed and rewritten in your own words before submission.**
+
+Tools: Claude (Claude Code) was used as a pair-programmer for scaffolding, code generation and drafting this document. Decisions listed above were discussed and chosen by me; **I must be able to explain each of them** (see list of design questions in README).
+
+Things found and corrected during verification (examples of reviewing the AI output rather than accepting it):
+1. Latest NuGet packages (v11) are incompatible with .NET 10 – pinned to 10.x.
+2. Angular `RealtimeService.on()` was called before the hub existed, so live events were silently not shown. Found by running the UI; fixed by queueing handlers.
+3. `DateTime` values from SQL Server came back as `Unspecified` kind, so the UI showed the same event at two different times. Fixed with a UTC value converter.
+4. SQLite WAL files were accidentally committed – removed and git-ignored.
+5. `npm install` failed on a very long Windows path – project moved to a short path.
