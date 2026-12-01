@@ -1,0 +1,57 @@
+using FieldOps.Application.Events;
+using FieldOps.Domain.Events;
+using FieldOps.Domain.Notifications;
+using FieldOps.Domain.Users;
+
+namespace FieldOps.Application.Abstractions;
+
+public interface IEventRepository
+{
+    Task<FieldEvent?> GetByIdAsync(Guid id, CancellationToken ct);
+    Task<FieldEvent?> GetByExternalIdAsync(Guid externalId, CancellationToken ct);
+    Task<IReadOnlyList<FieldEvent>> ListActiveAsync(CancellationToken ct);
+    Task<IReadOnlyList<FieldEvent>> ListForTechnicianAsync(Guid technicianId, CancellationToken ct);
+    Task AddAsync(FieldEvent e, CancellationToken ct);
+    Task SaveChangesAsync(CancellationToken ct);
+}
+
+public interface IUserRepository
+{
+    Task<User?> FindByUsernameAsync(string username, CancellationToken ct);
+    Task<IReadOnlyList<User>> ListTechniciansAsync(CancellationToken ct);
+}
+
+public interface IPushSubscriptionRepository
+{
+    Task<IReadOnlyList<PushSubscription>> ListForUserAsync(Guid userId, CancellationToken ct);
+    Task<IReadOnlyList<PushSubscription>> ListForRoleAsync(UserRole role, CancellationToken ct);
+    Task UpsertAsync(PushSubscription s, CancellationToken ct);
+}
+
+/// <summary>Real-time channel for CONNECTED users (SignalR). Implemented in the Api project.</summary>
+public interface IRealtimeNotifier
+{
+    Task EventCreatedAsync(EventDto e, CancellationToken ct);
+    Task EventAssignedAsync(EventDto e, Guid technicianId, CancellationToken ct);
+    Task EventUpdatedAsync(EventDto e, CancellationToken ct);
+}
+
+/// <summary>Out-of-band channel for DISCONNECTED users (Web Push). Stub in this delivery.</summary>
+public interface IPushNotifier
+{
+    Task NotifyUserAsync(Guid userId, string title, string body, string url, CancellationToken ct);
+    Task NotifyRoleAsync(UserRole role, string title, string body, string url, CancellationToken ct);
+}
+
+/// <summary>Who is online right now. Fed by the SignalR hub.</summary>
+public interface IPresenceTracker
+{
+    bool IsOnline(Guid userId);
+    IReadOnlyCollection<Guid> OnlineUsers();
+}
+
+public interface IPasswordHasher
+{
+    string Hash(string password);
+    bool Verify(string password, string hash);
+}
