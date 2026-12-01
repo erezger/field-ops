@@ -31,7 +31,7 @@ public class EventService(IEventRepository events, IRealtimeNotifier realtime, I
 
         var dto = e.ToDto();
         await realtime.EventCreatedAsync(dto, ct);   // connected dispatchers (SignalR)
-        await push.NotifyRoleAsync(UserRole.Dispatcher, "New event", e.Title, $"/dispatcher?event={e.Id}", ct); // closed browsers (Web Push)
+        await push.NotifyRoleAsync(UserRole.Dispatcher, "🆕 New event", e.Title, $"/dispatcher?event={e.Id}", ct); // closed browsers (Web Push)
         return dto;
     }
 
@@ -56,7 +56,7 @@ public class EventService(IEventRepository events, IRealtimeNotifier realtime, I
         await realtime.EventAssignedAsync(dto, technicianId, ct);
         // Assignment must reach the technician regardless of connection state.
         if (!presence.IsOnline(technicianId))
-            await push.NotifyUserAsync(technicianId, "New assignment", e.Title, $"/technician?event={e.Id}", ct);
+            await push.NotifyUserAsync(technicianId, "📌 New assignment", e.Title, $"/technician?event={e.Id}", ct);
         return dto;
     }
 
@@ -68,9 +68,9 @@ public class EventService(IEventRepository events, IRealtimeNotifier realtime, I
         var dto = e.ToDto();
         await realtime.EventTransferredAsync(dto, from, toTechnicianId, ct);   // both sides + dispatchers, immediately
         if (!presence.IsOnline(toTechnicianId))
-            await push.NotifyUserAsync(toTechnicianId, "Event transferred to you", e.Title, $"/technician?event={e.Id}", ct);
+            await push.NotifyUserAsync(toTechnicianId, "📌 Event transferred to you", e.Title, $"/technician?event={e.Id}", ct);
         if (!presence.IsOnline(from))
-            await push.NotifyUserAsync(from, "Event transferred away", e.Title, "/technician", ct);
+            await push.NotifyUserAsync(from, "🔀 Event moved to another technician", e.Title, "/technician", ct);
         return dto;
     }
 
@@ -106,7 +106,7 @@ public class EventService(IEventRepository events, IRealtimeNotifier realtime, I
         var e = await Load(eventId, ct);
         if (e.AssignedTechnicianId != technicianId) throw new UnauthorizedAccessException("Event is not assigned to this technician");
         if (!e.IsActive) throw new InvalidOperationException("Event is no longer active");
-        return await SaveNoteAsync(e, NoteKind.Note, text.Trim(), technicianId, technicianName, $"Update from {technicianName}", ct);
+        return await SaveNoteAsync(e, NoteKind.Note, text.Trim(), technicianId, technicianName, $"💬 Message from {technicianName}", ct);
     }
 
     public async Task<NoteDto> RequestClaimAsync(Guid eventId, Guid technicianId, string technicianName, CancellationToken ct)
@@ -114,7 +114,7 @@ public class EventService(IEventRepository events, IRealtimeNotifier realtime, I
         var e = await Load(eventId, ct);
         if (e.Status != EventStatus.New) throw new InvalidOperationException("Event is not available");
         return await SaveNoteAsync(e, NoteKind.ClaimRequest, $"{technicianName} asks to take this event", technicianId, technicianName,
-            $"Claim request from {technicianName}", ct);
+            $"✋ {technicianName} asks to take an event", ct);
     }
 
     private async Task<NoteDto> SaveNoteAsync(FieldEvent e, NoteKind kind, string text, Guid authorId, string authorName,
@@ -131,10 +131,10 @@ public class EventService(IEventRepository events, IRealtimeNotifier realtime, I
 
     private static string Describe(EventStatus s) => s switch
     {
-        EventStatus.InProgress => "started working",
-        EventStatus.WaitingForInfo => "is waiting for information",
-        EventStatus.Closed => "closed the event",
-        EventStatus.Cancelled => "cancelled",
+        EventStatus.InProgress => "▶ started working",
+        EventStatus.WaitingForInfo => "⏸ needs information",
+        EventStatus.Closed => "✅ closed the event",
+        EventStatus.Cancelled => "🚫 cancelled",
         EventStatus.Assigned => "assigned",
         _ => s.ToString()
     };

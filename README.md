@@ -130,6 +130,8 @@ Use `API_URL` / `AGENT_URL` environment variables if the services run on other p
 | Technician sends a message or asks to take a free event | live toast (browser closed: push) | – |
 | Dispatcher cancels/closes an event of a technician | – | live update (offline: push) |
 
+Each kind of in-app notification has its own colour, icon and title so it can be recognised at a glance: 🆕 new event (blue), 📌 assignment (indigo), 🔀 moved to another technician (orange), ▶️ work started (teal), ⏸️ needs information (amber, stays until dismissed), ✅ closed (green), 🚫 cancelled (red), 💬 message from technician (purple), ✋ request to take an event (pink, stays until dismissed). Browser push notifications carry the same icon in their title.
+
 When a window of the app is visible the push is suppressed (the live update already showed it), so nobody gets duplicates.
 
 ## 5. Implemented vs. described only

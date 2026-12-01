@@ -3,10 +3,11 @@ import { Router, RouterOutlet } from '@angular/router';
 import { AuthService } from './core/auth.service';
 import { PushService } from './core/push.service';
 import { RealtimeService } from './core/realtime.service';
+import { ToastContainerComponent } from './core/toast-container.component';
 
 @Component({
   selector: 'app-root',
-  imports: [RouterOutlet],
+  imports: [RouterOutlet, ToastContainerComponent],
   template: `
     <header>
       <strong>FieldOps</strong>
@@ -18,6 +19,7 @@ import { RealtimeService } from './core/realtime.service';
         <button (click)="logout()">Logout</button>
       }
     </header>
+    <app-toasts />
     <main><router-outlet /></main>
   `,
   styles: [`

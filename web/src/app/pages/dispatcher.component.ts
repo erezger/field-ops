@@ -5,6 +5,7 @@ import { DatePipe } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { API } from '../core/auth.service';
 import { EventDto, NoteDto, RealtimeService } from '../core/realtime.service';
+import { ToastKind, ToastService } from '../core/toast.service';
 
 interface Technician { id: string; displayName: string; online: boolean; }
 interface HistoryItem { from?: string; to: string; actorName: string; note?: string; atUtc: string; }
@@ -13,8 +14,6 @@ interface HistoryItem { from?: string; to: string; actorName: string; note?: str
   selector: 'app-dispatcher',
   imports: [DatePipe, FormsModule],
   template: `
-    @if (toast()) { <div class="toast" role="alert">{{ toast() }}</div> }
-
     <h2>Technicians</h2>
     <div class="board">
       @for (t of technicians(); track t.id) {
@@ -114,7 +113,6 @@ interface HistoryItem { from?: string; to: string; actorName: string; note?: str
   styles: [`
     table { width:100%; border-collapse:collapse } th,td { text-align:left; padding:.45rem; border-bottom:1px solid #e3e3ea }
     .fresh { background:#fff6d6 }
-    .toast { position:fixed; top:1rem; right:1rem; background:#0a7d32; color:#fff; padding:.8rem 1.1rem; border-radius:6px; box-shadow:0 2px 8px #0004 }
     .board { display:flex; gap:1rem; flex-wrap:wrap } .tech { border:1px solid #ccd; padding:.6rem .9rem; border-radius:6px; display:flex; flex-direction:column }
     .dot { display:inline-block; width:.65rem; height:.65rem; border-radius:50%; background:#999; margin-right:.4rem } .dot.on { background:#1db954 }
     .err { color:#b00020 } .ok { color:#0a7d32 }
@@ -136,7 +134,7 @@ export class DispatcherComponent implements OnInit {
   events = signal<EventDto[]>([]);
   technicians = signal<Technician[]>([]);
   fresh = signal(new Set<string>());
-  toast = signal('');
+  private toasts = inject(ToastService);
   error = signal('');
   history = signal<HistoryItem[] | null>(null);
   notes = signal<NoteDto[]>([]);
@@ -170,7 +168,7 @@ export class DispatcherComponent implements OnInit {
 
   simulate() {
     this.http.post<{ message: string }>(`${API}/api/dev/simulate-event`, this.sim).subscribe({
-      next: () => { this.showSim.set(false); this.notify('Test event sent through the Agent – it will appear in a moment'); },
+      next: () => { this.showSim.set(false); this.toasts.show('success','Test event sent through the Agent','It will appear in the list in a moment'); },
       error: err => this.simMessage.set(err.error?.error ?? 'Could not send the event')
     });
   }
@@ -183,11 +181,20 @@ export class DispatcherComponent implements OnInit {
     this.rt.on('EventCreated', e => {
       this.events.update(l => l.some(x => x.id === e.id) ? l : [e, ...l]);
       this.fresh.update(s => new Set(s).add(e.id));
-      this.notify(`New event: ${e.title}`);
+      this.toasts.show('new-event', e.title, `${e.priority} priority · from ${e.source}${e.location ? ' · ' + e.location : ''}`);
+      this.flashTitle(`New event: ${e.title}`);
     });
     this.rt.on('EventUpdated', e => this.events.update(l => l.map(x => x.id === e.id ? e : x)));
-    this.rt.onTechnicianStatus((e, tech) => this.notify(`${tech} changed "${e.title}" to ${e.status}`));
-    this.rt.onNote((n, e) => this.notify(n.kind === 'ClaimRequest' ? `${n.text}: ${e.title}` : `Update from ${n.authorName} on "${e.title}": ${n.text}`));
+    this.rt.onTechnicianStatus((e, tech) => {
+      const kind = ({ InProgress: 'started', WaitingForInfo: 'waiting', Closed: 'closed', Cancelled: 'cancelled' } as Record<string, ToastKind>)[e.status] ?? 'success';
+      const verb = ({ InProgress: 'started working on', WaitingForInfo: 'needs more information about', Closed: 'closed', Cancelled: 'cancelled' } as Record<string, string>)[e.status] ?? 'updated';
+      this.toasts.show(kind, `${tech} ${verb} "${e.title}"`);
+      if (kind === 'waiting') this.flashTitle(`${tech} needs information`);
+    });
+    this.rt.onNote((n, e) => {
+      if (n.kind === 'ClaimRequest') { this.toasts.show('claim', `${n.authorName} asks to take "${e.title}"`, 'Assign it to accept the request'); this.flashTitle('Request to take an event'); }
+      else { this.toasts.show('message', `"${e.title}"`, `${n.authorName}: ${n.text}`); this.flashTitle(`Message from ${n.authorName}`); }
+    });
     await this.rt.start(() => this.refresh());   // after a reconnect, re-sync via REST so nothing is missed
   }
 
@@ -211,9 +218,9 @@ export class DispatcherComponent implements OnInit {
     this.http.get<NoteDto[]>(`${API}/api/events/${e.id}/notes`).subscribe(n => this.notes.set(n));
   }
 
-  private notify(msg: string) {
-    this.toast.set(msg);
+  /** Marks the browser tab so a dispatcher in another tab notices. */
+  private flashTitle(msg: string) {
     document.title = '● ' + msg;
-    setTimeout(() => { this.toast.set(''); document.title = 'FieldOps'; }, 5000);
+    setTimeout(() => (document.title = 'FieldOps'), 6000);
   }
 }
