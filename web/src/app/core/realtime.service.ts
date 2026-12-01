@@ -40,6 +40,12 @@ export class RealtimeService {
     this.hub?.on(event, cb);
   }
 
+  /** A technician started / closed / paused an event: alert for dispatchers. */
+  onTechnicianStatus(cb: (e: EventDto, technicianName: string) => void) {
+    this.handlers.push(['TechnicianStatusChanged', cb as (...a: any[]) => void]);
+    this.hub?.on('TechnicianStatusChanged', cb);
+  }
+
   /** Technician note or claim request, delivered to dispatchers. */
   onNote(cb: (n: NoteDto, e: EventDto) => void) {
     this.handlers.push(['NoteAdded', cb as (...a: any[]) => void]);

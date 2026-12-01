@@ -133,6 +133,18 @@ Two separate channels with a single decision point in `EventService`.
 | Addressing | Groups: `dispatchers`, `user:{id}` | Stored `PushSubscription` rows per user |
 | Latency | immediate, UI updates without refresh | handled by the browser's push service |
 
+**What triggers which notification** (all decided in `EventService`, after the change is committed):
+
+| Trigger | Live (SignalR) | Push (user offline / browser closed) |
+|---|---|---|
+| Event ingested | dispatchers: `EventCreated` | dispatchers |
+| Assign / transfer | new technician: `EventAssigned`; previous: `EventTransferredAway`; dispatchers: `EventUpdated` | new technician if offline (and the previous one) |
+| Technician changes status | dispatchers: `TechnicianStatusChanged` + `EventUpdated` | dispatchers |
+| Technician note / claim request | dispatchers: `NoteAdded` | dispatchers |
+| Dispatcher changes status | technician and dispatchers: `EventUpdated` | assigned technician if offline |
+
+Rationale: the brief requires that the dispatcher is alerted when a technician sends an update on an active event; a status change is such an update, so it is alerted in both channels rather than silently refreshing a table row.
+
 - **How the server knows who is online:** `PresenceTracker` counts live SignalR connections per user (several tabs/devices supported). Online = ≥1 connection. In-memory is enough for one node; multiple nodes need a Redis backplane + shared presence (trade-off noted below).
 - **Transition between the modes:** the server always **persists first, notifies second**. For an assignment it sends over SignalR and, if the technician has no connection, also pushes. For new events the dispatcher role receives both channels; the service worker **suppresses the notification when any window of the app is visible** (SignalR already updated it) and uses a `tag` so repeated pushes for the same event collapse into one. When the app reopens or SignalR reconnects, the client re-fetches state over REST, so nothing depends on any notification being delivered.
 - **Subscription storage:** the browser registers `push-sw.js`, subscribes with the VAPID public key, and posts `{endpoint, p256dh, auth}` to `POST /api/push/subscribe` (implemented), stored per user in SQL Server. Endpoints returning 404/410 are deleted. The VAPID public key is served by `GET /api/push/public-key`; the private key stays on the server (dev keys in `appsettings.json` are for local use only).

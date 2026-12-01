@@ -40,6 +40,8 @@ public interface IRealtimeNotifier
     Task EventUpdatedAsync(EventDto e, CancellationToken ct);
     /// <summary>Both the previous and the new technician (and dispatchers) get an immediate update.</summary>
     Task EventTransferredAsync(EventDto e, Guid fromTechnicianId, Guid toTechnicianId, CancellationToken ct);
+    /// <summary>A technician changed the status of an event (started, waiting for info, closed...): dispatchers get an alert.</summary>
+    Task TechnicianStatusChangedAsync(EventDto e, string technicianName, CancellationToken ct);
     /// <summary>A technician note or claim request reached the dispatchers.</summary>
     Task NoteAddedAsync(EventDto e, NoteDto note, CancellationToken ct);
 }

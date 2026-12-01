@@ -81,9 +81,22 @@ public class EventService(IEventRepository events, IRealtimeNotifier realtime, I
         if (role == UserRole.Technician && e.AssignedTechnicianId != actorId)
             throw new UnauthorizedAccessException("Event is not assigned to this technician");
         e.ChangeStatus(to, actorId, actorName, note);
-        await events.SaveChangesAsync(ct);
+        await events.SaveChangesAsync(ct);   // persist first, notify afterwards
         var dto = e.ToDto();
         await realtime.EventUpdatedAsync(dto, ct);
+
+        if (role == UserRole.Technician)
+        {
+            // Requirement: the dispatcher is alerted when a technician sends an update on an active event.
+            await realtime.TechnicianStatusChangedAsync(dto, actorName, ct);                       // dispatcher has the app open
+            await push.NotifyRoleAsync(UserRole.Dispatcher, $"{actorName}: {Describe(to)}", e.Title,
+                $"/dispatcher?event={e.Id}", ct);                                                  // browser closed (suppressed by the SW when visible)
+        }
+        else if (e.AssignedTechnicianId is { } techId && !presence.IsOnline(techId))
+        {
+            // The dispatcher (e.g. cancelled/closed an event) changed something under a technician who is offline.
+            await push.NotifyUserAsync(techId, $"Event {Describe(to)}", e.Title, $"/technician?event={e.Id}", ct);
+        }
         return dto;
     }
 
@@ -115,6 +128,16 @@ public class EventService(IEventRepository events, IRealtimeNotifier realtime, I
         await push.NotifyRoleAsync(UserRole.Dispatcher, pushTitle, e.Title, $"/dispatcher?event={e.Id}", ct);
         return dto;
     }
+
+    private static string Describe(EventStatus s) => s switch
+    {
+        EventStatus.InProgress => "started working",
+        EventStatus.WaitingForInfo => "is waiting for information",
+        EventStatus.Closed => "closed the event",
+        EventStatus.Cancelled => "cancelled",
+        EventStatus.Assigned => "assigned",
+        _ => s.ToString()
+    };
 
     private async Task<FieldEvent> Load(Guid id, CancellationToken ct) =>
         await events.GetByIdAsync(id, ct) ?? throw new KeyNotFoundException("Event not found");

@@ -23,7 +23,10 @@ interface HistoryItem { from?: string; to: string; actorName: string; note?: str
       }
     </div>
 
-    <h2>Active events ({{ events().length }})</h2>
+    <div class="head">
+      <h2>Active events ({{ events().length }})</h2>
+      @if (simulator()) { <button class="primary" (click)="openSim()" title="Demo tool: plays an external source">+ Add test event</button> }
+    </div>
     <table>
       <thead><tr><th>Time</th><th>Title</th><th>Source</th><th>Priority</th><th>Status</th><th>Technician</th><th></th></tr></thead>
       <tbody>
@@ -53,38 +56,51 @@ interface HistoryItem { from?: string; to: string; actorName: string; note?: str
     </table>
 
     @if (events().length === 0) {
-      <p class="hint">No active events. In the real system events arrive from <strong>external sources</strong> (sensors, other systems,
-        manual reports) through the Agent. Use the simulator below to play such a source.</p>
+      <p class="hint">No active events. In the real system events are not created here: they arrive automatically from
+        <strong>external sources</strong> (sensors, other systems, manual reports) through the Agent.
+        @if (simulator()) { To try the system, press <strong>+ Add test event</strong>. }</p>
     }
 
-    @if (simulator()) {
-      <section class="sim">
-        <h3>Event simulator <small>(demo tool – plays an external source; the event goes through the real Agent)</small></h3>
-        <div class="row">
-          <label>Source
-            <select [(ngModel)]="sim.source">
-              <option value="manual-report">manual-report (free text report)</option>
-              <option value="sensor-grid">sensor-grid (device alert)</option>
-            </select>
-          </label>
-          @if (sim.source === 'sensor-grid') {
-            <label>Device id <input [(ngModel)]="sim.deviceId" placeholder="e.g. S-42" /></label>
-            <label>Reading <input [(ngModel)]="sim.reading" placeholder="e.g. 98C" /></label>
-          } @else {
-            <label>Title <input [(ngModel)]="sim.title" placeholder="e.g. Pump failure" /></label>
-            <label>Description <input [(ngModel)]="sim.description" /></label>
-          }
-          <label>Location <input [(ngModel)]="sim.location" placeholder="e.g. Haifa" /></label>
-          <label>Priority
-            <select [(ngModel)]="sim.priority">
-              @for (p of priorities; track p) { <option [value]="p">{{ p }}</option> }
-            </select>
-          </label>
-          <button (click)="simulate()">Send via Agent</button>
-          <button (click)="sample()">Fill sample</button>
+    @if (showSim()) {
+      <div class="backdrop" (click)="showSim.set(false)">
+        <div class="modal" (click)="$event.stopPropagation()" role="dialog" aria-modal="true">
+          <h3>Add test event</h3>
+          <p class="explain">
+            <strong>Demo tool.</strong> In the real system nobody types events in by hand – they are reported by
+            external sources (a sensor, another system, a person calling in) and received by the <em>Agent</em>.
+            This form plays such a source: your event is sent <strong>through the real Agent</strong>, saved, and then
+            appears in the list within a second, exactly like a real report. Technicians cannot do this.
+          </p>
+          <div class="form">
+            <label>Source type
+              <select [(ngModel)]="sim.source">
+                <option value="manual-report">Manual report (free text)</option>
+                <option value="sensor-grid">Sensor alert (device reading)</option>
+              </select>
+            </label>
+            @if (sim.source === 'sensor-grid') {
+              <label>Device id <input [(ngModel)]="sim.deviceId" placeholder="e.g. S-42" /></label>
+              <label>Reading <input [(ngModel)]="sim.reading" placeholder="e.g. 98C" /></label>
+            } @else {
+              <label>Title <input [(ngModel)]="sim.title" placeholder="e.g. Pump failure" /></label>
+              <label>Description <input [(ngModel)]="sim.description" /></label>
+            }
+            <label>Location <input [(ngModel)]="sim.location" placeholder="e.g. Haifa" /></label>
+            <label>Priority
+              <select [(ngModel)]="sim.priority">
+                @for (p of priorities; track p) { <option [value]="p">{{ p }}</option> }
+              </select>
+            </label>
+          </div>
+          @if (simMessage()) { <p class="err">{{ simMessage() }}</p> }
+          <div class="actions">
+            <button (click)="sample()">Fill sample</button>
+            <span class="spacer"></span>
+            <button (click)="showSim.set(false)">Cancel</button>
+            <button class="primary" (click)="simulate()">Send via Agent</button>
+          </div>
         </div>
-        @if (simMessage()) { <p [class.err]="simFailed()" [class.ok]="!simFailed()">{{ simMessage() }}</p> }
-      </section>
+      </div>
     }
 
     @if (history(); as h) {
@@ -103,9 +119,14 @@ interface HistoryItem { from?: string; to: string; actorName: string; note?: str
     .dot { display:inline-block; width:.65rem; height:.65rem; border-radius:50%; background:#999; margin-right:.4rem } .dot.on { background:#1db954 }
     .err { color:#b00020 } .ok { color:#0a7d32 }
     .hint { background:#eef4fb; border:1px solid #c9dcef; padding:.7rem 1rem; border-radius:6px }
-    .sim { margin-top:1.5rem; border:1px dashed #9aa; border-radius:8px; padding:.5rem 1rem 1rem }
-    .row { display:flex; gap:.75rem; flex-wrap:wrap; align-items:flex-end } .row label { display:flex; flex-direction:column; font-size:.85rem }
-    .row input, .row select { padding:.35rem }
+    .head { display:flex; align-items:center; justify-content:space-between }
+    .primary { background:#12324a; color:#fff; border:0; padding:.5rem .9rem; border-radius:5px; cursor:pointer }
+    .backdrop { position:fixed; inset:0; background:#0007; display:flex; align-items:center; justify-content:center; z-index:10 }
+    .modal { background:#fff; border-radius:10px; padding:1.25rem 1.5rem; width:min(560px,92vw); max-height:90vh; overflow:auto }
+    .explain { background:#eef4fb; border:1px solid #c9dcef; padding:.6rem .8rem; border-radius:6px; font-size:.9rem; line-height:1.4 }
+    .form { display:grid; grid-template-columns:1fr 1fr; gap:.7rem } .form label { display:flex; flex-direction:column; font-size:.85rem }
+    .form input, .form select { padding:.4rem }
+    .actions { display:flex; gap:.5rem; margin-top:1rem } .spacer { flex:1 }
   `]
 })
 export class DispatcherComponent implements OnInit {
@@ -123,8 +144,8 @@ export class DispatcherComponent implements OnInit {
 
   // ---- demo event simulator (only shown when the server has DevSimulator:Enabled) ----
   simulator = signal(false);
+  showSim = signal(false);
   simMessage = signal('');
-  simFailed = signal(false);
   priorities = ['Low', 'Normal', 'High', 'Critical'];
   sim = { source: 'manual-report', title: '', description: '', location: '', priority: 'Normal', deviceId: '', reading: '' };
 
@@ -145,10 +166,12 @@ export class DispatcherComponent implements OnInit {
     }
   }
 
+  openSim() { this.simMessage.set(''); this.showSim.set(true); }
+
   simulate() {
     this.http.post<{ message: string }>(`${API}/api/dev/simulate-event`, this.sim).subscribe({
-      next: r => { this.simFailed.set(false); this.simMessage.set(r.message); },
-      error: err => { this.simFailed.set(true); this.simMessage.set(err.error?.error ?? 'Could not send the event'); }
+      next: () => { this.showSim.set(false); this.notify('Test event sent through the Agent – it will appear in a moment'); },
+      error: err => this.simMessage.set(err.error?.error ?? 'Could not send the event')
     });
   }
 
@@ -163,6 +186,7 @@ export class DispatcherComponent implements OnInit {
       this.notify(`New event: ${e.title}`);
     });
     this.rt.on('EventUpdated', e => this.events.update(l => l.map(x => x.id === e.id ? e : x)));
+    this.rt.onTechnicianStatus((e, tech) => this.notify(`${tech} changed "${e.title}" to ${e.status}`));
     this.rt.onNote((n, e) => this.notify(n.kind === 'ClaimRequest' ? `${n.text}: ${e.title}` : `Update from ${n.authorName} on "${e.title}": ${n.text}`));
     await this.rt.start(() => this.refresh());   // after a reconnect, re-sync via REST so nothing is missed
   }

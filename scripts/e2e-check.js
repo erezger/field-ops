@@ -9,7 +9,7 @@ const hub=async(tok,log,events)=>{const c=new signalR.HubConnectionBuilder().wit
  const d=await login('dispatcher1','Disp@12345'),t1=await login('tech1','Tech@12345'),t2=await login('tech2','Tech@12345');
  ok('bad password -> 401',(await J('POST','/api/auth/login',null,{username:'tech1',password:'x'})).status===401);
  const dl=[],l1=[],l2=[];
- const hd=await hub(d.token,dl,['EventCreated','EventUpdated','NoteAdded']);
+ const hd=await hub(d.token,dl,['EventCreated','EventUpdated','NoteAdded','TechnicianStatusChanged']);
  const h1=await hub(t1.token,l1,['EventAssigned','EventUpdated','EventTransferredAway']);
  const h2=await hub(t2.token,l2,['EventAssigned','EventUpdated','EventTransferredAway']);
  // 1. source -> agent -> server -> dispatcher
@@ -31,6 +31,7 @@ const hub=async(tok,log,events)=>{const c=new signalR.HubConnectionBuilder().wit
  await sleep(500);ok('tech1 got EventAssigned',l1.some(x=>x[0]==='EventAssigned'));
  ok('tech2 cannot assign -> 403',(await J('POST',`/api/events/${id}/assign`,t2.token,{technicianId:t2.userId})).status===403);
  ok('tech1 status InProgress',(await J('POST',`/api/events/${id}/status`,t1.token,{status:'InProgress'})).status===200);
+ await sleep(500);ok('dispatcher alerted when technician changed status (TechnicianStatusChanged)',dl.some(x=>x[0]==='TechnicianStatusChanged'&&x[1].status==='InProgress'&&x[2]==='Tom Technician'));
  ok('tech1 note -> 200',(await J('POST',`/api/events/${id}/notes`,t1.token,{text:'On site'})).status===200);
  await sleep(500);ok('dispatcher got NoteAdded(Note)',dl.some(x=>x[0]==='NoteAdded'&&x[1].kind==='Note'));
  ok('tech2 note on foreign event -> 403',(await J('POST',`/api/events/${id}/notes`,t2.token,{text:'hack'})).status===403);

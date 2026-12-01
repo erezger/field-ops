@@ -28,7 +28,7 @@ external source ──► Agent ──► Server ──► SQL Server
                                   ├──► SignalR  ──► browser is open   (live update)
                                   └──► Web Push ──► browser is closed (system notification)
 ```
-**Nobody creates events in the UI.** That is by design: events come from external sources. So after a fresh start every screen is empty until a source reports something. For demonstrations there is a dispatcher-only **Event simulator** panel (see section 4) that plays an external source.
+**Nobody creates events in the UI.** That is by design: events come from external sources. So after a fresh start every screen is empty until a source reports something. For demonstrations there is a dispatcher-only **+ Add test event** button (see section 4) that plays an external source.
 
 ## 1. Prerequisites
 | Tool | Version |
@@ -83,16 +83,16 @@ Demo users (local development only):
 
 ## 4. The required flow: source → Agent → server → DB → dispatcher in real time
 
-### Easiest: the Event simulator (demo tool, not part of the requirements)
+### Easiest: the "+ Add test event" button (demo tool, not part of the requirements)
 1. Open http://localhost:4200, log in as `dispatcher1`. The page is empty at first – that is expected.
 2. Open a second browser profile/window and log in as `tech1` (empty too).
-3. In the dispatcher page, scroll to **Event simulator**, click *Fill sample* and *Send via Agent*.
+3. On the dispatcher page press **+ Add test event** (next to "Active events"). A dialog explains what it is; click *Fill sample* and *Send via Agent*.
 4. The event appears on the dispatcher screen immediately (toast + new row, no refresh). Pick `Tom Technician` and click **Assign**: it appears in `tech1`'s window live.
 
 How the simulator works and who may use it:
 - **Dispatchers only.** Technicians cannot create events (not in their role) and the endpoint returns `403` for them.
 - It does **not** insert into the database. The UI calls `POST /api/dev/simulate-event`, and the **server forwards the event to the real Agent** using that source's key (the key stays on the server, never in the browser). So the complete flow is exercised: Agent authentication → adapter → outbox → server → DB → SignalR.
-- It is a development tool: controlled by `DevSimulator:Enabled` in `appsettings.json` (set it to `false`, e.g. `DevSimulator__Enabled=false`, in production – the endpoints then return `404` and the panel is hidden).
+- It is a development tool: controlled by `DevSimulator:Enabled` in `appsettings.json` (set it to `false`, e.g. `DevSimulator__Enabled=false`, in production – the endpoints then return `404` and the button is hidden).
 
 ### Same thing from the command line
 1. Open http://localhost:4200 and log in as `dispatcher1`.
@@ -120,6 +120,17 @@ With the stack running (section 3), this script runs 32 checks against the real 
 node scripts\e2e-check.js
 ```
 Use `API_URL` / `AGENT_URL` environment variables if the services run on other ports.
+
+### Who gets notified about what
+| Happens | Dispatcher | Technician |
+|---|---|---|
+| New event arrives | live toast + row (browser closed: push) | – |
+| Dispatcher assigns / transfers an event | – | live toast (offline: push); the previous owner is told it moved |
+| Technician starts / pauses (waiting for info) / closes an event | live toast "Tom changed … to InProgress" (browser closed: push) | – |
+| Technician sends a message or asks to take a free event | live toast (browser closed: push) | – |
+| Dispatcher cancels/closes an event of a technician | – | live update (offline: push) |
+
+When a window of the app is visible the push is suppressed (the live update already showed it), so nobody gets duplicates.
 
 ## 5. Implemented vs. described only
 Implemented: ingestion flow with idempotency and durable outbox, source and user authentication, server-side role enforcement, assignment, transfer, status changes through the state machine with history, technician notes and claim requests, SignalR real-time for both roles, presence tracking, Web Push (VAPID + service worker), Angular UIs, EF migrations, tests.

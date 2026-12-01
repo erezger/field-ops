@@ -30,6 +30,7 @@ internal sealed class FakeRealtime : IRealtimeNotifier
     public Task EventUpdatedAsync(EventDto e, CancellationToken ct) { Calls.Add("updated"); return Task.CompletedTask; }
     public Task EventTransferredAsync(EventDto e, Guid from, Guid to, CancellationToken ct) { Calls.Add($"transferred:{from}>{to}"); return Task.CompletedTask; }
     public Task NoteAddedAsync(EventDto e, NoteDto n, CancellationToken ct) { Calls.Add($"note:{n.Kind}"); return Task.CompletedTask; }
+    public Task TechnicianStatusChangedAsync(EventDto e, string tech, CancellationToken ct) { Calls.Add($"techstatus:{e.Status}"); return Task.CompletedTask; }
 }
 
 internal sealed class FakePush : IPushNotifier
@@ -120,6 +121,40 @@ public class EventServiceTests
         await Svc().AssignAsync(ev.Id, Tech1, Disp, "Dana", default);
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
             Svc().ChangeStatusAsync(ev.Id, EventStatus.InProgress, Tech2, "Tali", UserRole.Technician, null, default));
+    }
+
+    [Fact]
+    public async Task Technician_status_change_alerts_dispatchers_on_both_channels()
+    {
+        var ev = await Svc().IngestAsync(Req(), default);
+        await Svc().AssignAsync(ev.Id, Tech1, Disp, "Dana", default);
+        _rt.Calls.Clear(); _push.Calls.Clear();
+
+        await Svc().ChangeStatusAsync(ev.Id, EventStatus.InProgress, Tech1, "Tom", UserRole.Technician, null, default);
+
+        Assert.Contains("techstatus:InProgress", _rt.Calls);   // open browser
+        Assert.Contains("role:Dispatcher", _push.Calls);       // closed browser
+    }
+
+    [Fact]
+    public async Task Dispatcher_status_change_does_not_alert_dispatchers_but_pushes_to_an_offline_technician()
+    {
+        var ev = await Svc().IngestAsync(Req(), default);
+        await Svc().AssignAsync(ev.Id, Tech1, Disp, "Dana", default);
+        _rt.Calls.Clear(); _push.Calls.Clear();
+
+        await Svc().ChangeStatusAsync(ev.Id, EventStatus.Cancelled, Disp, "Dana", UserRole.Dispatcher, null, default);
+
+        Assert.DoesNotContain(_rt.Calls, c => c.StartsWith("techstatus"));
+        Assert.DoesNotContain("role:Dispatcher", _push.Calls);
+        Assert.Contains($"user:{Tech1}", _push.Calls);          // technician is offline in this test
+
+        // an ONLINE technician only gets the live update, no push
+        var ev2 = await Svc().IngestAsync(Req(), default);
+        await Svc(online: Tech1).AssignAsync(ev2.Id, Tech1, Disp, "Dana", default);
+        _push.Calls.Clear();
+        await Svc(online: Tech1).ChangeStatusAsync(ev2.Id, EventStatus.Cancelled, Disp, "Dana", UserRole.Dispatcher, null, default);
+        Assert.DoesNotContain($"user:{Tech1}", _push.Calls);
     }
 
     [Fact]
