@@ -82,6 +82,13 @@ Other things worth trying:
 - Click **Enable notifications** (header), close the tab, create an event: a system notification appears; clicking it opens the relevant screen. (Web Push needs `localhost` or HTTPS; delivery is performed by the browser vendor's push service and needs internet access.)
 - Permissions are enforced by the server: a technician token on `/api/events/{id}/assign` returns `403`; an illegal transition (e.g. `New → Closed`) returns `409`.
 
+### Automated end-to-end check
+With the stack running (section 3), this script runs 32 checks against the real API, Agent and SignalR (source→Agent→server→dispatcher, assignment, transfer, notes, permissions, state-machine rejections, history, push subscription, presence). It needs the web dependencies installed (`npm ci` in `web`, it reuses the SignalR client from there):
+```powershell
+node scripts\e2e-check.js
+```
+Use `API_URL` / `AGENT_URL` environment variables if the services run on other ports.
+
 ## 5. Implemented vs. described only
 Implemented: ingestion flow with idempotency and durable outbox, source and user authentication, server-side role enforcement, assignment, transfer, status changes through the state machine with history, technician notes and claim requests, SignalR real-time for both roles, presence tracking, Web Push (VAPID + service worker), Angular UIs, EF migrations, tests.
 Described in the architecture document only: offline mode (bonus question), refresh tokens, rate limiting, dead-letter queue, multi-node scale-out, transactional outbox on the server.
