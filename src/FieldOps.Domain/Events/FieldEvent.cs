@@ -49,6 +49,19 @@ public class FieldEvent
         AssignedTechnicianId = technicianId;
     }
 
+    /// <summary>Moves an already-assigned event to another technician. The event returns to Assigned for the new owner.</summary>
+    public Guid Transfer(Guid newTechnicianId, Guid dispatcherId, string dispatcherName)
+    {
+        var previous = AssignedTechnicianId ?? throw new InvalidOperationException("Event is not assigned to anyone");
+        if (previous == newTechnicianId) throw new InvalidOperationException("Event is already assigned to this technician");
+        ChangeStatus(EventStatus.Assigned, dispatcherId, dispatcherName, $"Transferred from {previous} to {newTechnicianId}");
+        AssignedTechnicianId = newTechnicianId;
+        return previous;
+    }
+
+    /// <summary>True while the event can still be worked on (neither Closed nor Cancelled).</summary>
+    public bool IsActive => !EventStateMachine.IsTerminal(Status);
+
     public void SetPriority(EventPriority p) { Priority = p; UpdatedAtUtc = DateTime.UtcNow; }
 }
 

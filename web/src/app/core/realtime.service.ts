@@ -7,6 +7,8 @@ export interface EventDto {
   priority: string; status: string; assignedTechnicianId?: string | null; createdAtUtc: string;
 }
 
+export interface NoteDto { id: string; eventId: string; kind: 'Note' | 'ClaimRequest'; authorName: string; text: string; atUtc: string; }
+
 /**
  * Live channel for a CONNECTED user (SignalR/WebSocket). Components subscribe with on().
  * Automatic reconnect is enabled; on reconnect the page re-fetches state via REST, so nothing is missed.
@@ -33,11 +35,17 @@ export class RealtimeService {
   }
 
   /** Handlers are kept and attached when the connection is built, so on() may be called before start(). */
-  on(event: 'EventCreated' | 'EventAssigned' | 'EventUpdated', cb: (e: EventDto) => void) {
-    this.handlers.push([event, cb]);
+  on(event: 'EventCreated' | 'EventAssigned' | 'EventUpdated' | 'EventTransferredAway', cb: (e: EventDto) => void) {
+    this.handlers.push([event, cb as (...a: any[]) => void]);
     this.hub?.on(event, cb);
   }
-  private handlers: [string, (e: EventDto) => void][] = [];
+
+  /** Technician note or claim request, delivered to dispatchers. */
+  onNote(cb: (n: NoteDto, e: EventDto) => void) {
+    this.handlers.push(['NoteAdded', cb as (...a: any[]) => void]);
+    this.hub?.on('NoteAdded', cb);
+  }
+  private handlers: [string, (...a: any[]) => void][] = [];
 
   async stop() { await this.hub?.stop(); this.hub = undefined; this.handlers = []; this.connected.set(false); }
 }

@@ -9,6 +9,7 @@ public class FieldOpsDbContext(DbContextOptions<FieldOpsDbContext> options) : Db
 {
     public DbSet<FieldEvent> Events => Set<FieldEvent>();
     public DbSet<EventStatusHistory> StatusHistory => Set<EventStatusHistory>();
+    public DbSet<EventNote> EventNotes => Set<EventNote>();
     public DbSet<User> Users => Set<User>();
     public DbSet<PushSubscription> PushSubscriptions => Set<PushSubscription>();
 
@@ -46,6 +47,16 @@ public class FieldOpsDbContext(DbContextOptions<FieldOpsDbContext> options) : Db
             h.Property(x => x.ToStatus).HasConversion<string>().HasMaxLength(30);
             h.Property(x => x.ActorName).HasMaxLength(100);
             h.Property(x => x.Note).HasMaxLength(500);
+        });
+
+        b.Entity<EventNote>(n =>
+        {
+            n.ToTable("EventNotes");
+            n.HasKey(x => x.Id);
+            n.Property(x => x.Kind).HasConversion<string>().HasMaxLength(20);
+            n.Property(x => x.AuthorName).HasMaxLength(100);
+            n.Property(x => x.Text).HasMaxLength(1000);
+            n.HasIndex(x => x.EventId);
         });
 
         b.Entity<User>(u =>

@@ -24,6 +24,15 @@ public class EventRepository(FieldOpsDbContext db) : IEventRepository
             .Where(e => e.AssignedTechnicianId == technicianId)
             .OrderByDescending(e => e.CreatedAtUtc).ToListAsync(ct);
 
+    public async Task<IReadOnlyList<FieldEvent>> ListAvailableAsync(CancellationToken ct) =>
+        await db.Events.AsNoTracking().Where(e => e.Status == EventStatus.New)
+            .OrderByDescending(e => e.CreatedAtUtc).ToListAsync(ct);
+
+    public async Task<IReadOnlyList<EventNote>> ListNotesAsync(Guid eventId, CancellationToken ct) =>
+        await db.EventNotes.AsNoTracking().Where(n => n.EventId == eventId).OrderBy(n => n.AtUtc).ToListAsync(ct);
+
+    public async Task AddNoteAsync(EventNote n, CancellationToken ct) => await db.EventNotes.AddAsync(n, ct);
+
     public async Task AddAsync(FieldEvent e, CancellationToken ct) => await db.Events.AddAsync(e, ct);
 
     public async Task SaveChangesAsync(CancellationToken ct)
@@ -66,4 +75,7 @@ public class PushSubscriptionRepository(FieldOpsDbContext db) : IPushSubscriptio
         else { existing.UserId = s.UserId; existing.P256dh = s.P256dh; existing.Auth = s.Auth; }
         await db.SaveChangesAsync(ct);
     }
+
+    public async Task RemoveAsync(string endpoint, CancellationToken ct) =>
+        await db.PushSubscriptions.Where(x => x.Endpoint == endpoint).ExecuteDeleteAsync(ct);
 }

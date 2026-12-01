@@ -83,18 +83,32 @@ public class EventsController(IEventService svc, IEventRepository repo) : Contro
     public async Task<EventDto> ChangeStatus(Guid id, StatusRequest r, CancellationToken ct) =>
         await svc.ChangeStatusAsync(id, r.Status, UserId, UserName, Role, r.Note, ct);
 
-    // ---- Skeleton endpoints: contract defined, behaviour intentionally not implemented ----------
-    /// <summary>Technician asks to take over an unassigned event.</summary>
+    /// <summary>Free (unassigned) events a technician may ask to take.</summary>
+    [HttpGet("available"), Authorize(Policy = "Technician")]
+    public async Task<IReadOnlyList<EventDto>> Available(CancellationToken ct) => await svc.ListAvailableAsync(ct);
+
+    /// <summary>Technician asks to take over an unassigned event; dispatchers are notified.</summary>
     [HttpPost("{id:guid}/claim-request"), Authorize(Policy = "Technician")]
-    public IActionResult RequestClaim(Guid id) => StatusCode(501, new { error = "Not implemented (skeleton)" });
+    public async Task<NoteDto> RequestClaim(Guid id, CancellationToken ct) =>
+        await svc.RequestClaimAsync(id, UserId, UserName, ct);
 
-    /// <summary>Technician sends a note to the dispatcher on an active event.</summary>
+    public record NoteRequest(string Text);
+    /// <summary>Technician sends a note to the dispatcher on an active event assigned to them.</summary>
     [HttpPost("{id:guid}/notes"), Authorize(Policy = "Technician")]
-    public IActionResult AddNote(Guid id) => StatusCode(501, new { error = "Not implemented (skeleton)" });
+    public async Task<IActionResult> AddNote(Guid id, NoteRequest r, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(r.Text) || r.Text.Length > 1000) return BadRequest(new { error = "Text is required (max 1000 chars)" });
+        return Ok(await svc.AddNoteAsync(id, r.Text, UserId, UserName, ct));
+    }
 
-    /// <summary>Dispatcher moves an event from one technician to another; both sides get notified.</summary>
+    [HttpGet("{id:guid}/notes"), Authorize(Policy = "Dispatcher")]
+    public async Task<IEnumerable<NoteDto>> Notes(Guid id, CancellationToken ct) =>
+        (await repo.ListNotesAsync(id, ct)).Select(n => n.ToDto());
+
+    /// <summary>Dispatcher moves an event from one technician to another; both technicians get an immediate update.</summary>
     [HttpPost("{id:guid}/transfer"), Authorize(Policy = "Dispatcher")]
-    public IActionResult Transfer(Guid id) => StatusCode(501, new { error = "Not implemented (skeleton)" });
+    public async Task<EventDto> Transfer(Guid id, AssignRequest r, CancellationToken ct) =>
+        await svc.TransferAsync(id, r.TechnicianId, UserId, UserName, ct);
 }
 
 [ApiController, Route("api/technicians"), Authorize(Policy = "Dispatcher")]
@@ -108,9 +122,14 @@ public class TechniciansController(IUserRepository users, IPresenceTracker prese
 }
 
 [ApiController, Route("api/push"), Authorize(Policy = "AnyUser")]
-public class PushController(IPushSubscriptionRepository subs) : ControllerBase
+public class PushController(IPushSubscriptionRepository subs, FieldOps.Infrastructure.Notifications.PushOptions options) : ControllerBase
 {
     public record SubscribeRequest(string Endpoint, string P256dh, string Auth);
+
+    /// <summary>VAPID public key the browser needs to create a subscription (the private key never leaves the server).</summary>
+    [HttpGet("public-key")]
+    public IActionResult PublicKey() =>
+        options.IsConfigured ? Ok(new { publicKey = options.PublicKey }) : StatusCode(503, new { error = "Web Push is not configured" });
 
     /// <summary>Stores the browser's Web Push subscription so the server can reach the user while offline.</summary>
     [HttpPost("subscribe")]

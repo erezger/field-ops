@@ -1,57 +1,93 @@
 # FieldOps – Field Event Management System
 
-Home assignment. Full design, decisions and trade-offs: **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)**.
+Home assignment. Design, decisions, alternatives and trade-offs: **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)**.
 
 ```
 src/FieldOps.Domain          entities + EventStateMachine (no dependencies)
 src/FieldOps.Application     use cases (EventService) and ports (interfaces)
-src/FieldOps.Infrastructure  EF Core / SQL Server, password hasher, push stub
-src/FieldOps.Api             REST, JWT, SignalR hub, Agent-key auth     :5199
-src/FieldOps.Agent           ingest endpoint + SQLite outbox + forwarder :5300
-tests/FieldOps.Domain.Tests  state machine unit tests (xUnit)
-web/                         Angular 19 (dispatcher + technician)        :4200
+src/FieldOps.Infrastructure  EF Core + migrations (SQL Server), password hasher, Web Push sender
+src/FieldOps.Api             REST, JWT, SignalR hub, Agent-key auth        http://localhost:5199
+src/FieldOps.Agent           ingest endpoint + SQLite outbox + forwarder   http://localhost:5300
+web/                         Angular 19 (dispatcher + technician)          http://localhost:4200
+tests/                       xUnit: state machine (16) + service layer (10)
+scripts/                     run-all.ps1, send-event.ps1
 ```
 
-## Prerequisites
-.NET SDK 10, Node 20+, Docker (for SQL Server). Angular CLI is run through `npx`.
+## 1. Prerequisites
+| Tool | Version |
+|---|---|
+| .NET SDK | 10.x |
+| Node.js | 20.19+ (or 22) with npm |
+| Docker | any recent version (runs SQL Server) |
+| Git | any |
 
-## Run
+> **Windows tip:** clone into a **short path** (e.g. `C:\dev\field-ops`). `npm install` can fail when the path is very long.
+
+## 2. Get the code, build and test
 ```powershell
-docker compose up -d                                   # SQL Server on localhost:14333
-dotnet run --project src/FieldOps.Api --urls http://localhost:5199
-dotnet run --project src/FieldOps.Agent                # second terminal
-cd web; npm install; npx ng serve                      # third terminal
+git clone https://github.com/erezger/field-ops.git
+cd field-ops
+
+dotnet restore
+dotnet build
+dotnet test                      # 26 tests
+
+cd web
+npm ci
+npx ng build
+cd ..
 ```
-The database and demo users are created automatically on first start.
+
+## 3. Run
+Quickest (starts SQL Server, API, Agent and web in separate windows):
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\run-all.ps1
+```
+
+Or manually, in four terminals:
+```powershell
+docker compose up -d                                            # 1) SQL Server on localhost:14333
+dotnet run --project src/FieldOps.Api --urls http://localhost:5199   # 2) API (applies migrations + seeds demo users)
+dotnet run --project src/FieldOps.Agent                          # 3) Agent
+cd web; npx ng serve                                             # 4) UI
+```
+Check: `http://localhost:5199/health` and `http://localhost:5300/health` return `ok`, UI at http://localhost:4200.
+
+If you ran an earlier version of this project against the same Docker volume, reset the database first: `docker compose down -v` and start again.
+
+Demo users (local development only):
 
 | User | Password | Role |
 |---|---|---|
 | dispatcher1 | Disp@12345 | Dispatcher |
 | tech1 / tech2 | Tech@12345 | Technician |
 
-(Demo credentials for local development only.)
-
-## Try the implemented flow (source → Agent → server → DB → dispatcher in real time)
+## 4. The required flow: source → Agent → server → DB → dispatcher in real time
 1. Open http://localhost:4200 and log in as `dispatcher1`.
-2. Send an event to the Agent:
+2. Send an event to the Agent as an external source:
 ```powershell
-curl.exe -X POST http://localhost:5300/ingest/manual-report -H "X-Source-Key: dev-source-key-manual" -H "Content-Type: application/json" -d '{\"title\":\"Pump failure\",\"description\":\"Pressure drop\",\"location\":\"Haifa\",\"priority\":\"High\"}'
+powershell -File scripts\send-event.ps1 -Title "Pump failure" -Priority High
+```
+or with curl:
+```powershell
+curl.exe -X POST http://localhost:5300/ingest/manual-report -H "X-Source-Key: dev-source-key-manual" -H "Content-Type: application/json" -d "{\"title\":\"Pump failure\",\"priority\":\"High\"}"
 ```
 3. The event appears on the dispatcher screen immediately, with a toast, without a refresh.
 
-Also try: a wrong key (`401`); stop the API, send an event, check `http://localhost:5300/health` (`pending: 1`), start the API again (`pending: 0`); assign an event to a technician and log in as `tech1` in another browser profile; use a technician token on `/assign` (`403`).
+Other things worth trying:
+- Wrong source key → `401`. A second source type: `POST /ingest/sensor-grid` with `X-Source-Key: dev-source-key-sensor` and `{"deviceId":"S-1","reading":"98C","severity":"Critical","site":"Eilat"}`.
+- **Server outage:** stop the API, send an event, open `http://localhost:5300/health` (`"pending": 1`), start the API again (`"pending": 0`, the event appears).
+- Assign an event to a technician; log in as `tech1` in a second browser profile and see it live. Change status, send a message to the dispatcher, request a free event.
+- Transfer an assigned event to the other technician: both technicians update immediately.
+- Click **Enable notifications** (header), close the tab, create an event: a system notification appears; clicking it opens the relevant screen. (Web Push needs `localhost` or HTTPS; delivery is performed by the browser vendor's push service and needs internet access.)
+- Permissions are enforced by the server: a technician token on `/api/events/{id}/assign` returns `403`; an illegal transition (e.g. `New → Closed`) returns `409`.
 
-A second source type: `POST /ingest/sensor-grid` with `X-Source-Key: dev-source-key-sensor` and `{"deviceId":"S-1","reading":"98C","severity":"Critical","site":"Eilat"}`.
+## 5. Implemented vs. described only
+Implemented: ingestion flow with idempotency and durable outbox, source and user authentication, server-side role enforcement, assignment, transfer, status changes through the state machine with history, technician notes and claim requests, SignalR real-time for both roles, presence tracking, Web Push (VAPID + service worker), Angular UIs, EF migrations, tests.
+Described in the architecture document only: offline mode (bonus question), refresh tokens, rate limiting, dead-letter queue, multi-node scale-out, transactional outbox on the server.
 
-## Tests
-```powershell
-dotnet test
-```
-16 tests cover every legal/illegal transition and terminal states.
+## 6. Configuration notes
+Dev secrets (JWT key, agent/source keys, VAPID keys, SQL password) are committed in `appsettings.json` / `docker-compose.yml` **for local development only**; production values come from environment variables or a secret store. Local development runs on plain HTTP; non-Development environments redirect to HTTPS and enable HSTS (see "Security" in the architecture document).
 
-## What is implemented vs. skeleton
-Implemented: ingestion flow, idempotency, outbox, source and user auth, role enforcement, assignment, status changes through the state machine with history, SignalR real-time for both roles, presence, Angular UIs.
-Skeleton (interfaces/stubs): Web Push sending (`IPushNotifier`, `push.service.ts`, `push-sw.js`), transfer / claim-request / notes (`501`), refresh tokens, dead-letter queue.
-
-## AI tools used
+## 7. AI tools used
 See section 11 of the architecture document.

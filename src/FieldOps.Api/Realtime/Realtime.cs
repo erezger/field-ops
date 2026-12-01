@@ -66,6 +66,15 @@ public class SignalRRealtimeNotifier(IHubContext<EventsHub> hub) : IRealtimeNoti
             hub.Clients.Group(Groups.User(technicianId)).SendAsync("EventAssigned", e, ct),
             hub.Clients.Group(Groups.Dispatchers).SendAsync("EventUpdated", e, ct));
 
+    public Task EventTransferredAsync(EventDto e, Guid fromTechnicianId, Guid toTechnicianId, CancellationToken ct) =>
+        Task.WhenAll(
+            hub.Clients.Group(Groups.User(fromTechnicianId)).SendAsync("EventTransferredAway", e, ct),
+            hub.Clients.Group(Groups.User(toTechnicianId)).SendAsync("EventAssigned", e, ct),
+            hub.Clients.Group(Groups.Dispatchers).SendAsync("EventUpdated", e, ct));
+
+    public Task NoteAddedAsync(EventDto e, NoteDto note, CancellationToken ct) =>
+        hub.Clients.Group(Groups.Dispatchers).SendAsync("NoteAdded", note, e, ct);
+
     public Task EventUpdatedAsync(EventDto e, CancellationToken ct) =>
         e.AssignedTechnicianId is { } t
             ? Task.WhenAll(hub.Clients.Group(Groups.Dispatchers).SendAsync("EventUpdated", e, ct),

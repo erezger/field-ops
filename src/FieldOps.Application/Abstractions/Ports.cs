@@ -11,6 +11,9 @@ public interface IEventRepository
     Task<FieldEvent?> GetByExternalIdAsync(Guid externalId, CancellationToken ct);
     Task<IReadOnlyList<FieldEvent>> ListActiveAsync(CancellationToken ct);
     Task<IReadOnlyList<FieldEvent>> ListForTechnicianAsync(Guid technicianId, CancellationToken ct);
+    Task<IReadOnlyList<FieldEvent>> ListAvailableAsync(CancellationToken ct);
+    Task<IReadOnlyList<EventNote>> ListNotesAsync(Guid eventId, CancellationToken ct);
+    Task AddNoteAsync(EventNote n, CancellationToken ct);
     Task AddAsync(FieldEvent e, CancellationToken ct);
     Task SaveChangesAsync(CancellationToken ct);
 }
@@ -26,6 +29,7 @@ public interface IPushSubscriptionRepository
     Task<IReadOnlyList<PushSubscription>> ListForUserAsync(Guid userId, CancellationToken ct);
     Task<IReadOnlyList<PushSubscription>> ListForRoleAsync(UserRole role, CancellationToken ct);
     Task UpsertAsync(PushSubscription s, CancellationToken ct);
+    Task RemoveAsync(string endpoint, CancellationToken ct);
 }
 
 /// <summary>Real-time channel for CONNECTED users (SignalR). Implemented in the Api project.</summary>
@@ -34,6 +38,10 @@ public interface IRealtimeNotifier
     Task EventCreatedAsync(EventDto e, CancellationToken ct);
     Task EventAssignedAsync(EventDto e, Guid technicianId, CancellationToken ct);
     Task EventUpdatedAsync(EventDto e, CancellationToken ct);
+    /// <summary>Both the previous and the new technician (and dispatchers) get an immediate update.</summary>
+    Task EventTransferredAsync(EventDto e, Guid fromTechnicianId, Guid toTechnicianId, CancellationToken ct);
+    /// <summary>A technician note or claim request reached the dispatchers.</summary>
+    Task NoteAddedAsync(EventDto e, NoteDto note, CancellationToken ct);
 }
 
 /// <summary>Out-of-band channel for DISCONNECTED users (Web Push). Stub in this delivery.</summary>

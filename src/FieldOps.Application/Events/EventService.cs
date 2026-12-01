@@ -9,8 +9,12 @@ public interface IEventService
     /// <summary>Idempotent: the same ExternalId returns the already-stored event.</summary>
     Task<EventDto> IngestAsync(IngestEventRequest req, CancellationToken ct);
     Task<IReadOnlyList<EventDto>> ListForAsync(Guid userId, UserRole role, CancellationToken ct);
+    Task<IReadOnlyList<EventDto>> ListAvailableAsync(CancellationToken ct);
     Task<EventDto> AssignAsync(Guid eventId, Guid technicianId, Guid dispatcherId, string dispatcherName, CancellationToken ct);
+    Task<EventDto> TransferAsync(Guid eventId, Guid toTechnicianId, Guid dispatcherId, string dispatcherName, CancellationToken ct);
     Task<EventDto> ChangeStatusAsync(Guid eventId, EventStatus to, Guid actorId, string actorName, UserRole role, string? note, CancellationToken ct);
+    Task<NoteDto> AddNoteAsync(Guid eventId, string text, Guid technicianId, string technicianName, CancellationToken ct);
+    Task<NoteDto> RequestClaimAsync(Guid eventId, Guid technicianId, string technicianName, CancellationToken ct);
 }
 
 public class EventService(IEventRepository events, IRealtimeNotifier realtime, IPushNotifier push,
@@ -27,7 +31,7 @@ public class EventService(IEventRepository events, IRealtimeNotifier realtime, I
 
         var dto = e.ToDto();
         await realtime.EventCreatedAsync(dto, ct);   // connected dispatchers (SignalR)
-        await push.NotifyRoleAsync(UserRole.Dispatcher, "New event", e.Title, $"/dispatcher/events/{e.Id}", ct); // closed browsers (Web Push)
+        await push.NotifyRoleAsync(UserRole.Dispatcher, "New event", e.Title, $"/dispatcher?event={e.Id}", ct); // closed browsers (Web Push)
         return dto;
     }
 
@@ -39,23 +43,41 @@ public class EventService(IEventRepository events, IRealtimeNotifier realtime, I
         return list.Select(e => e.ToDto()).ToList();
     }
 
+    /// <summary>Free (unassigned) events a technician may ask to take. Contains no assigned events of others.</summary>
+    public async Task<IReadOnlyList<EventDto>> ListAvailableAsync(CancellationToken ct) =>
+        (await events.ListAvailableAsync(ct)).Select(e => e.ToDto()).ToList();
+
     public async Task<EventDto> AssignAsync(Guid eventId, Guid technicianId, Guid dispatcherId, string dispatcherName, CancellationToken ct)
     {
-        var e = await events.GetByIdAsync(eventId, ct) ?? throw new KeyNotFoundException("Event not found");
+        var e = await Load(eventId, ct);
         e.Assign(technicianId, dispatcherId, dispatcherName);
         await events.SaveChangesAsync(ct);
         var dto = e.ToDto();
         await realtime.EventAssignedAsync(dto, technicianId, ct);
         // Assignment must reach the technician regardless of connection state.
         if (!presence.IsOnline(technicianId))
-            await push.NotifyUserAsync(technicianId, "New assignment", e.Title, $"/technician/events/{e.Id}", ct);
+            await push.NotifyUserAsync(technicianId, "New assignment", e.Title, $"/technician?event={e.Id}", ct);
+        return dto;
+    }
+
+    public async Task<EventDto> TransferAsync(Guid eventId, Guid toTechnicianId, Guid dispatcherId, string dispatcherName, CancellationToken ct)
+    {
+        var e = await Load(eventId, ct);
+        var from = e.Transfer(toTechnicianId, dispatcherId, dispatcherName);
+        await events.SaveChangesAsync(ct);
+        var dto = e.ToDto();
+        await realtime.EventTransferredAsync(dto, from, toTechnicianId, ct);   // both sides + dispatchers, immediately
+        if (!presence.IsOnline(toTechnicianId))
+            await push.NotifyUserAsync(toTechnicianId, "Event transferred to you", e.Title, $"/technician?event={e.Id}", ct);
+        if (!presence.IsOnline(from))
+            await push.NotifyUserAsync(from, "Event transferred away", e.Title, "/technician", ct);
         return dto;
     }
 
     public async Task<EventDto> ChangeStatusAsync(Guid eventId, EventStatus to, Guid actorId, string actorName,
         UserRole role, string? note, CancellationToken ct)
     {
-        var e = await events.GetByIdAsync(eventId, ct) ?? throw new KeyNotFoundException("Event not found");
+        var e = await Load(eventId, ct);
         if (role == UserRole.Technician && e.AssignedTechnicianId != actorId)
             throw new UnauthorizedAccessException("Event is not assigned to this technician");
         e.ChangeStatus(to, actorId, actorName, note);
@@ -64,4 +86,36 @@ public class EventService(IEventRepository events, IRealtimeNotifier realtime, I
         await realtime.EventUpdatedAsync(dto, ct);
         return dto;
     }
+
+    public async Task<NoteDto> AddNoteAsync(Guid eventId, string text, Guid technicianId, string technicianName, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(text)) throw new ArgumentException("Note text is required");
+        var e = await Load(eventId, ct);
+        if (e.AssignedTechnicianId != technicianId) throw new UnauthorizedAccessException("Event is not assigned to this technician");
+        if (!e.IsActive) throw new InvalidOperationException("Event is no longer active");
+        return await SaveNoteAsync(e, NoteKind.Note, text.Trim(), technicianId, technicianName, $"Update from {technicianName}", ct);
+    }
+
+    public async Task<NoteDto> RequestClaimAsync(Guid eventId, Guid technicianId, string technicianName, CancellationToken ct)
+    {
+        var e = await Load(eventId, ct);
+        if (e.Status != EventStatus.New) throw new InvalidOperationException("Event is not available");
+        return await SaveNoteAsync(e, NoteKind.ClaimRequest, $"{technicianName} asks to take this event", technicianId, technicianName,
+            $"Claim request from {technicianName}", ct);
+    }
+
+    private async Task<NoteDto> SaveNoteAsync(FieldEvent e, NoteKind kind, string text, Guid authorId, string authorName,
+        string pushTitle, CancellationToken ct)
+    {
+        var note = new EventNote(e.Id, kind, authorId, authorName, text);
+        await events.AddNoteAsync(note, ct);
+        await events.SaveChangesAsync(ct);
+        var dto = note.ToDto();
+        await realtime.NoteAddedAsync(e.ToDto(), dto, ct);
+        await push.NotifyRoleAsync(UserRole.Dispatcher, pushTitle, e.Title, $"/dispatcher?event={e.Id}", ct);
+        return dto;
+    }
+
+    private async Task<FieldEvent> Load(Guid id, CancellationToken ct) =>
+        await events.GetByIdAsync(id, ct) ?? throw new KeyNotFoundException("Event not found");
 }
