@@ -4,8 +4,11 @@ using FieldOps.Domain.Users;
 using FieldOps.Infrastructure.Notifications;
 using FieldOps.Infrastructure.Persistence;
 using FieldOps.Infrastructure.Security;
+using System.Data.Common;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 
 namespace FieldOps.Infrastructure;
 
@@ -32,7 +35,21 @@ public static class DependencyInjection
         using var scope = sp.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<FieldOpsDbContext>();
         var hasher = scope.ServiceProvider.GetRequiredService<IPasswordHasher>();
-        await db.Database.MigrateAsync(ct);
+        var log = scope.ServiceProvider.GetRequiredService<ILoggerFactory>().CreateLogger("FieldOps.Startup");
+
+        // SQL Server (especially in Docker, after a reboot) can take minutes to accept connections. Instead of
+        // crashing on the first failures, wait for it (up to ~3 minutes); anything that is not a connectivity
+        // problem (bad migration, bad config) still fails immediately.
+        const int maxAttempts = 36;
+        for (var attempt = 1; ; attempt++)
+        {
+            try { await db.Database.MigrateAsync(ct); break; }
+            catch (Exception ex) when (attempt < maxAttempts && (ex is DbException || ex is RetryLimitExceededException || ex.InnerException is DbException))
+            {
+                log.LogWarning("Database not reachable yet (attempt {Attempt}/{Max}): {Message}", attempt, maxAttempts, ex.GetBaseException().Message);
+                await Task.Delay(TimeSpan.FromSeconds(5), ct);
+            }
+        }
         if (await db.Users.AnyAsync(ct)) return;
 
         db.Users.AddRange(

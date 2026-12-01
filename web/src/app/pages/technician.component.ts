@@ -16,15 +16,20 @@ import { EventDto, RealtimeService } from '../core/realtime.service';
       <div class="card" [class.hl]="e.id === highlight">
         <strong>{{ e.title }}</strong> — {{ e.status }} · {{ e.priority }}
         <p>{{ e.description }} <small>{{ e.location }}</small></p>
-        <button (click)="set(e, 'InProgress')">Start</button>
-        <button (click)="set(e, 'WaitingForInfo')">Waiting for info</button>
-        <button (click)="set(e, 'Closed')">Close</button>
-        <div class="note">
-          <input [ngModel]="draft[e.id]" (ngModelChange)="draft[e.id] = $event" placeholder="Message to dispatcher" />
-          <button (click)="sendNote(e)" [disabled]="!draft[e.id]">Send</button>
-        </div>
+        @if (e.status === 'Closed' || e.status === 'Cancelled') {
+          <small class="done">This event is {{ e.status.toLowerCase() }}; no further actions are possible.</small>
+        } @else {
+          <button (click)="set(e, 'InProgress')">Start</button>
+          <button (click)="set(e, 'WaitingForInfo')">Waiting for info</button>
+          <button (click)="set(e, 'Closed')">Close</button>
+          <div class="note">
+            <input [ngModel]="draft[e.id]" (ngModelChange)="draft[e.id] = $event" placeholder="Message to dispatcher" />
+            <button (click)="sendNote(e)" [disabled]="!draft[e.id]">Send</button>
+          </div>
+        }
       </div>
-    } @empty { <p>No events assigned to you.</p> }
+    } @empty { <p class="hint">No events are assigned to you yet. A dispatcher assigns events to technicians; they appear here immediately.
+      Free events you may ask to take are listed below.</p> }
 
     <h2>Available events ({{ available().length }})</h2>
     @for (e of available(); track e.id) {
@@ -37,7 +42,8 @@ import { EventDto, RealtimeService } from '../core/realtime.service';
     .card { border:1px solid #ccd; border-radius:8px; padding:.8rem 1rem; margin-bottom:.8rem } button { margin-right:.4rem }
     .hl { border-color:#e0a800; background:#fff9e0 } .note { margin-top:.5rem } .note input { width:60%; padding:.35rem }
     .toast { position:fixed; top:1rem; right:1rem; background:#0a5d9a; color:#fff; padding:.8rem 1.1rem; border-radius:6px }
-    .err { color:#b00020 }
+    .err { color:#b00020 } .done { color:#666 }
+    .hint { background:#eef4fb; border:1px solid #c9dcef; padding:.7rem 1rem; border-radius:6px }
   `]
 })
 export class TechnicianComponent implements OnInit {

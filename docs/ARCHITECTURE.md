@@ -50,6 +50,10 @@ flowchart LR
 | **Angular app** | Two role-specific areas, live updates over SignalR, REST for commands | Security decisions (UX only – the server enforces) |
 | **SQL Server** | Source of truth for events, history, users, push subscriptions | – |
 
+**Who can create an event?** In the product design **nobody does it through the UI**: events enter only through the Agent from authenticated external sources (sensors, systems, manual reports). A *dispatcher* triages and assigns; a *technician* only handles events assigned to him. Creating events by hand is therefore not in either role.
+
+**Demo exception (decision):** to make the system demonstrable without `curl`, a dev-only *Event simulator* lets a **dispatcher** play an external source. Reasoning: (1) dispatcher is the privileged operational role, a technician must never be able to inject events into the system he works on; (2) it does **not** bypass the architecture – `DevSimulatorController` forwards to the real Agent with the source key held server-side, so authentication, adapters, the outbox, idempotency and real-time delivery are all exercised exactly as for a real source; (3) it is a feature flag (`DevSimulator:Enabled`) that is off in production, where the endpoints answer `404`. *Alternatives rejected:* a normal "create event" form (contradicts the requirement that events come from sources and would need its own validation, audit and permission model); letting the browser call the Agent directly (would expose a source key to the client); seeding fake rows in the DB (would skip the very flow being demonstrated).
+
 Server layering (`src/`): `Domain` (entities, state machine – no dependencies) → `Application` (use cases, ports/interfaces) → `Infrastructure` (EF Core + migrations, hashing, Web Push sender) → `Api` (controllers, SignalR, auth). Dependencies point inward; SignalR and Web Push are *adapters* behind `IRealtimeNotifier` / `IPushNotifier`.
 
 ## 3. The Agent

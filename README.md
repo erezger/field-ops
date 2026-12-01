@@ -13,6 +13,23 @@ tests/                       xUnit: state machine (16) + service layer (10)
 scripts/                     run-all.ps1, send-event.ps1
 ```
 
+## How it works (in plain words)
+| Who / what | Role |
+|---|---|
+| **External source** (sensor, another system, a person reporting) | Reports an event. Never uses the UI. Talks only to the Agent. |
+| **Agent** | Receives reports, checks the source's key, converts the format, stores the event safely, forwards it to the server (even after a server outage). |
+| **Server** | Saves the event, owns the lifecycle (state machine), permissions, and pushes real-time updates. |
+| **Dispatcher** (סדרן) | Control-room user. Sees **all** active events, gets an immediate alert on each new one, assigns/transfers events to technicians, sees which technicians are online. |
+| **Technician** (טכנאי) | Field user. Sees **only** events assigned to him, updates their status, sends messages to the dispatcher, may ask to take a free event. |
+
+```
+external source ──► Agent ──► Server ──► SQL Server
+                                  │
+                                  ├──► SignalR  ──► browser is open   (live update)
+                                  └──► Web Push ──► browser is closed (system notification)
+```
+**Nobody creates events in the UI.** That is by design: events come from external sources. So after a fresh start every screen is empty until a source reports something. For demonstrations there is a dispatcher-only **Event simulator** panel (see section 4) that plays an external source.
+
 ## 1. Prerequisites
 | Tool | Version |
 |---|---|
@@ -46,12 +63,14 @@ powershell -ExecutionPolicy Bypass -File scripts\run-all.ps1
 
 Or manually, in four terminals:
 ```powershell
-docker compose up -d                                            # 1) SQL Server on localhost:14333
+docker compose up -d --wait                                     # 1) SQL Server on localhost:14333 (waits until healthy)
 dotnet run --project src/FieldOps.Api --urls http://localhost:5199   # 2) API (applies migrations + seeds demo users)
 dotnet run --project src/FieldOps.Agent                          # 3) Agent
 cd web; npx ng serve                                             # 4) UI
 ```
 Check: `http://localhost:5199/health` and `http://localhost:5300/health` return `ok`, UI at http://localhost:4200.
+
+**SQL Server start-up time:** the SQL container needs 30–90 s (longer after a reboot) before it accepts connections. `--wait` handles this; the API also retries for up to ~3 minutes and logs `Database not reachable yet` instead of crashing. If you see connection errors such as *"pre-login handshake / connection forcibly closed"*, SQL Server is still starting (check `docker ps` for `healthy`) – just wait or restart the API.
 
 If you ran an earlier version of this project against the same Docker volume, reset the database first: `docker compose down -v` and start again.
 
@@ -63,6 +82,19 @@ Demo users (local development only):
 | tech1 / tech2 | Tech@12345 | Technician |
 
 ## 4. The required flow: source → Agent → server → DB → dispatcher in real time
+
+### Easiest: the Event simulator (demo tool, not part of the requirements)
+1. Open http://localhost:4200, log in as `dispatcher1`. The page is empty at first – that is expected.
+2. Open a second browser profile/window and log in as `tech1` (empty too).
+3. In the dispatcher page, scroll to **Event simulator**, click *Fill sample* and *Send via Agent*.
+4. The event appears on the dispatcher screen immediately (toast + new row, no refresh). Pick `Tom Technician` and click **Assign**: it appears in `tech1`'s window live.
+
+How the simulator works and who may use it:
+- **Dispatchers only.** Technicians cannot create events (not in their role) and the endpoint returns `403` for them.
+- It does **not** insert into the database. The UI calls `POST /api/dev/simulate-event`, and the **server forwards the event to the real Agent** using that source's key (the key stays on the server, never in the browser). So the complete flow is exercised: Agent authentication → adapter → outbox → server → DB → SignalR.
+- It is a development tool: controlled by `DevSimulator:Enabled` in `appsettings.json` (set it to `false`, e.g. `DevSimulator__Enabled=false`, in production – the endpoints then return `404` and the panel is hidden).
+
+### Same thing from the command line
 1. Open http://localhost:4200 and log in as `dispatcher1`.
 2. Send an event to the Agent as an external source:
 ```powershell

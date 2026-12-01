@@ -62,6 +62,8 @@ builder.Services.AddAuthorizationBuilder()
     .AddPolicy("AnyUser", p => p.AddAuthenticationSchemes(JwtBearerDefaults.AuthenticationScheme).RequireAuthenticatedUser())
     .AddPolicy("Agent", p => p.AddAuthenticationSchemes(AgentKeyAuthenticationHandler.SchemeName).RequireAuthenticatedUser());
 
+builder.Services.AddHttpClient();
+
 builder.Services.AddCors(o => o.AddDefaultPolicy(p => p
     .WithOrigins(builder.Configuration.GetSection("Cors:Origins").Get<string[]>() ?? [])
     .AllowAnyHeader().AllowAnyMethod().AllowCredentials()));
@@ -75,6 +77,10 @@ app.UseExceptionHandler(errApp => errApp.Run(async ctx =>
     (int code, string msg) = ex switch
     {
         InvalidStateTransitionException e => (StatusCodes.Status409Conflict, e.Message),
+        // Business-rule violations raised by the domain/application layers (e.g. "event is no longer active",
+        // "not available", "already assigned"): the request is valid but conflicts with the current state.
+        InvalidOperationException e => (StatusCodes.Status409Conflict, e.Message),
+        ArgumentException e => (StatusCodes.Status400BadRequest, e.Message),
         KeyNotFoundException e => (StatusCodes.Status404NotFound, e.Message),
         UnauthorizedAccessException e => (StatusCodes.Status403Forbidden, e.Message),
         _ => (StatusCodes.Status500InternalServerError, "Unexpected error")

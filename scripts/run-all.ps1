@@ -4,7 +4,7 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 
 Write-Host 'Starting SQL Server...'
-docker compose -f "$root\docker-compose.yml" up -d
+docker compose -f "$root\docker-compose.yml" up -d --wait   # returns when SQL Server is healthy
 if ($LASTEXITCODE -ne 0) { throw 'docker compose failed - is Docker running?' }
 
 if (-not (Test-Path "$root\web\node_modules")) {

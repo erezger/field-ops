@@ -45,6 +45,15 @@ const hub=async(tok,log,events)=>{const c=new signalR.HubConnectionBuilder().wit
  ok('illegal InProgress? (Assigned->Closed) -> 409',(await J('POST',`/api/events/${id}/status`,t2.token,{status:'Closed'})).status===409);
  ok('tech2 Start/Close',(await J('POST',`/api/events/${id}/status`,t2.token,{status:'InProgress'})).status===200&&(await J('POST',`/api/events/${id}/status`,t2.token,{status:'Closed'})).status===200);
  ok('closed -> reopen 409',(await J('POST',`/api/events/${id}/status`,t2.token,{status:'InProgress'})).status===409);
+ ok('note on closed event -> 409 (not 500)',(await J('POST',`/api/events/${id}/notes`,t2.token,{text:'late'})).status===409);
+ // simulator (dispatcher-only demo tool that goes through the real Agent)
+ ok('simulator: technician -> 403',(await J('POST','/api/dev/simulate-event',t1.token,{title:'x'})).status===403);
+ ok('simulator: bad priority -> 400',(await J('POST','/api/dev/simulate-event',d.token,{title:'x',priority:'Huge'})).status===400);
+ ok('simulator: missing title -> 400',(await J('POST','/api/dev/simulate-event',d.token,{source:'manual-report'})).status===400);
+ ok('simulator: dispatcher -> 202',(await J('POST','/api/dev/simulate-event',d.token,{source:'manual-report',title:'Sim event',priority:'High'})).status===202);
+ let simSeen=false;for(let i=0;i<30&&!simSeen;i++){await sleep(500);simSeen=(await (await J('GET','/api/events',d.token)).json()).some(e=>e.title==='Sim event');}
+ ok('simulated event arrived through the Agent',simSeen);
+ ok('simulator: sensor source -> 202',(await J('POST','/api/dev/simulate-event',d.token,{source:'sensor-grid',deviceId:'S-77',reading:'99C',priority:'Critical',location:'Eilat'})).status===202);
  const hist=await (await J('GET',`/api/events/${id}/history`,d.token)).json();
  ok('history complete',hist.length===6,hist.map(h=>h.to).join('>'));
  ok('no token -> 401',(await J('GET','/api/events')).status===401);

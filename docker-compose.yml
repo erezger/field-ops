@@ -9,5 +9,12 @@ services:
       - "14333:1433"
     volumes:
       - sqldata:/var/opt/mssql
+    healthcheck:
+      # "healthy" only when SQL Server really accepts logins (the container is "running" long before that)
+      test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -Q \"SELECT 1\" -b -o /dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 20s
 volumes:
   sqldata:
