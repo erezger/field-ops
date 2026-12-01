@@ -210,21 +210,31 @@ Rationale: the brief requires that the dispatcher is alerted when a technician s
 
 What changes in the system: IndexedDB + queue + service worker on the client; `commandId` idempotency, a sync endpoint, a version/`since` mechanism and history entries flagged "applied offline at …" on the server; the dispatcher view should show "last seen" for technicians since "offline" no longer means "not working".
 
-## 11. Use of AI tools and what was verified (Appendix)
+## 11. How I used AI tools
 
-> **Author note – to be completed and rewritten in your own words before submission.**
+The brief allows AI tools, so I used one: **Claude, through Claude Code**, working next to me for the whole assignment. It scaffolded the solution, wrote most of the first drafts of the code and tests, and drafted this document. Below is what that actually looked like, including what it got wrong, because that is the part that matters.
 
-Tools: Claude (Claude Code) was used as a pair-programmer for scaffolding, code generation and drafting this document. Decisions listed above were discussed and chosen by me; **I must be able to explain each of them**.
+**How we worked.** I described the assignment and the constraints (.NET is my stack, so .NET 10 and Angular; the repository had to live in my private GitHub account, separate from my work one). Claude proposed the overall design: a standalone Agent with a durable SQLite outbox, REST between the Agent and the server, SignalR for connected users and Web Push for closed browsers, JWT, and a state machine in the domain layer. I went through those proposals and kept them for the reasons written in sections 3, 4, 6 and 7. The alternatives I considered and decided against (message broker, gRPC, cookies, polling, Redis presence) are in the same sections. Then we built it in small steps, and after every step the system was **run and tested**, not just compiled.
 
-Things found and corrected during verification (examples of reviewing the AI output rather than accepting it):
-1. Latest NuGet packages (v11) are incompatible with .NET 10 – pinned to 10.x.
-2. Angular `RealtimeService.on()` was called before the hub existed, so live events were silently not shown. Found by running the UI; fixed by queueing handlers.
-3. `DateTime` values from SQL Server came back as `Unspecified` kind, so the UI showed the same event at two different times. Fixed with a UTC value converter.
-4. SQLite WAL files were accidentally committed – removed and git-ignored.
-5. `npm install` failed on a very long Windows path – project moved to a short path.
-6. The first draft only had Web Push as a stub; it was then implemented with VAPID, a service worker that stays silent while a window is visible (SignalR already updated the UI), and removal of expired subscriptions (404/410).
-7. Schema creation was changed from `EnsureCreated` to EF migrations, so schema changes are versioned and an existing database can be upgraded.
-8. A "note on a closed event" returned HTTP 500 because business-rule exceptions were not mapped; they now return 409/400 with the reason.
-9. The SignalR client gave up reconnecting after ~40 s (library default) and the pages logged unhandled HTTP errors while the API restarted; replaced with endless back-off reconnect, a re-sync on reconnect and handled errors.
-10. Comparing the UI with the brief showed gaps that were then closed: the dispatcher could not close/cancel/prioritise from the UI, the technician board showed presence only at page load (now live), and the technician's *available events* list did not update live.
-11. Console "errors" were investigated rather than ignored: the red `ws://…4200` lines are the Angular dev server's hot-reload socket, the rest were the items above; the browser's own `ERR_CONNECTION_REFUSED` lines during an outage cannot be suppressed.
+**Where I steered it** (these are things that did not come from the first draft):
+- I wanted the system to be demonstrable without `curl`. The first version had an always-visible panel for creating test events; I asked for a **button that opens a dialog** that explains what it is, and I asked Claude to decide who may use it. It chose dispatchers only, forwarding through the real Agent, and I accepted that after reading the reasoning (section 2).
+- All in-app notifications looked the same. I asked for them to be told apart; they are now **colour-coded with an icon and a title per type**, and the dispatcher is also alerted when a technician starts, pauses or closes an event.
+- While using the UI I noticed things that did not behave: the technician's *available events* list did not update live, a closed event stayed in the dispatcher's list, the *Enable notifications* state was lost on refresh, and there were errors in the browser console. I asked for a thorough investigation instead of a patch.
+- I tried Web Push myself in Chrome, which the embedded test browser could not do, and it works.
+
+**What was wrong in the AI's output and how it was found** (found by running things, not by reading):
+1. The latest NuGet packages (v11) are not compatible with .NET 10. Pinned to 10.x.
+2. The Angular page registered its SignalR handlers before the connection existed, so live events silently did not appear.
+3. Dates from SQL Server came back without a time zone, so the same event showed two different times. Fixed with a UTC converter.
+4. SQLite working files were accidentally committed. Removed and ignored.
+5. `npm install` failed on a very long Windows path. The project moved to a short path (also noted in the README).
+6. Adding a note to a closed event returned HTTP 500 because business-rule errors were not mapped. They now return 409 / 400 with a clear message.
+7. The SignalR client gave up reconnecting after ~40 seconds (library default) and the pages logged unhandled HTTP errors while the API restarted. Replaced with endless back-off reconnection, a re-sync on reconnect and handled errors.
+8. Comparing the UI with the brief showed gaps: the dispatcher could not close, cancel or prioritise from the UI, and the technician board showed online/offline only at page load. Both were fixed.
+9. A small race: a message sent in the first milliseconds after a client connected could be missed (the server had not finished adding the connection to its groups). The client now confirms with a `Ready` call first.
+10. The first schema was created with `EnsureCreated`; I moved it to EF Core migrations so schema changes are versioned.
+11. The red `ws://localhost:4200` lines in the console are the Angular dev server's hot-reload socket, not the application; the browser's own `ERR_CONNECTION_REFUSED` lines while the API is down cannot be suppressed by a web page.
+
+**What I verified myself.** I built and ran the whole system, used it in two browsers (dispatcher and technician) and checked: the required flow, the notifications for each action, a server restart with pages open, a server outage with the Agent buffering events, the permission checks, and Web Push. The unit tests (31) and the end-to-end script (`scripts/e2e-check.js`) were run on a fresh clone of the repository.
+
+**What I would still do before production** is listed in section 9 under "Known limitations".
