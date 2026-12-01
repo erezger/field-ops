@@ -8,3 +8,5 @@ dist/
 *.db
 appsettings.Local.json
 .env
+*.db-shm
+*.db-wal
