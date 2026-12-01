@@ -3,8 +3,9 @@
 Stack: .NET 10 (ASP.NET Core, SignalR, EF Core) · SQL Server · Angular 19 · SQLite (Agent outbox).
 
 > Scope: the required flow **source → Agent → server → DB → real-time dispatcher notification** is implemented end-to-end and verified.
-> Beyond it, the following are also implemented: assignment, transfer between technicians, status changes through the state machine with history,
-> technician notes and claim requests, presence, role enforcement, and Web Push for users whose browser is closed.
+> Beyond it, the following are also implemented: assignment and transfer between technicians, status changes through the state machine with history,
+> dispatcher close / cancel / priority, technician notes and claim requests, live "available events" and live technician presence,
+> server-side role enforcement, and Web Push for users whose browser is closed.
 > Production hardening items (marked **[HARDENING]**) are described but not built.
 
 ---
@@ -27,7 +28,7 @@ flowchart LR
     API[REST API<br/>JWT + roles] --> SVC
     SVC --> DB[(SQL Server)]
     SVC --> RT[SignalR hub<br/>connected users]
-    SVC --> PUSH[IPushNotifier<br/>Web Push (VAPID)]
+    SVC --> PUSH["IPushNotifier<br/>Web Push (VAPID)"]
   end
   subgraph Web["Angular app"]
     D[Dispatcher UI]
@@ -102,8 +103,8 @@ stateDiagram-v2
 
 - Defined in code, in one place: `EventStateMachine` (pure, static, no I/O) – `src/FieldOps.Domain/Events/`.
 - `FieldEvent.ChangeStatus` is the only way to mutate status; it calls `EnsureCanTransition` and records an `EventStatusHistory` row (from, to, actor id/name, UTC timestamp, note). Illegal moves throw `InvalidStateTransitionException` → HTTP **409**.
-- `Closed` and `Cancelled` are terminal. Closing requires passing through `InProgress`, so work cannot be closed unseen.
-- 16 unit tests (`tests/FieldOps.Domain.Tests`): legal transitions, illegal transitions, terminal states, table completeness. A further 10 tests (`tests/FieldOps.Application.Tests`) cover the service layer: idempotent ingestion, push-only-when-offline, transfer, ownership checks, notes and claim requests.
+- `Closed` and `Cancelled` are terminal. An event can only be closed after work on it has started (`InProgress`, or `WaitingForInfo` – a dispatcher may close an event whose information never arrives), never straight from `New`/`Assigned`, so work cannot be closed unseen.
+- 16 unit tests (`tests/FieldOps.Domain.Tests`): legal transitions, illegal transitions, terminal states, table completeness. A further 15 tests (`tests/FieldOps.Application.Tests`, in-memory fakes for the ports) cover the service layer: idempotent ingestion, push-only-when-offline, transfer, ownership checks, notes and claim requests, status-change alerts, priority, free-event notifications. `scripts/e2e-check.js` adds ~55 end-to-end checks against the running system.
 - Concurrency: `RowVersion` on the event row (optimistic concurrency) so two simultaneous changes cannot both win.
 
 ## 5. Data model
@@ -131,7 +132,7 @@ Two separate channels with a single decision point in `EventService`.
 |---|---|---|
 | Mechanism | **SignalR / WebSocket** (`/hubs/events`) | **Web Push** (VAPID) via a service worker (`web/public/push-sw.js`) |
 | Port | `IRealtimeNotifier` | `IPushNotifier` (`WebPushNotifier`; a log-only stub is used if no VAPID keys are configured) |
-| Addressing | Groups: `dispatchers`, `user:{id}` | Stored `PushSubscription` rows per user |
+| Addressing | Groups: `dispatchers`, `technicians`, `user:{id}` | Stored `PushSubscription` rows per user |
 | Latency | immediate, UI updates without refresh | handled by the browser's push service |
 
 **What triggers which notification** (all decided in `EventService`, after the change is committed):
@@ -193,7 +194,7 @@ Rationale: the brief requires that the dispatcher is alerted when a technician s
 | UI | Plain Angular standalone components + signals | NgRx, Material | Task asks for a working flow, not polish |
 | Agent keys | Config file | DB / vault | Simplicity for the exercise; hardening listed |
 
-**Known limitations (honest list):** Web Push was verified up to the server's send call and the subscription flow, but delivery to a real push service depends on the browser/OS (and on internet access for the push provider); no refresh tokens; no rate limiting; dev secrets in config; no end-to-end/UI tests (state machine and the service layer are unit-tested, 26 tests); single-node presence; no transactional outbox on the server side; "claim request" is only a message to the dispatcher (the dispatcher still decides and assigns).
+**Known limitations (honest list):** Web Push: the server send path, subscription storage / rebinding / removal and the permission-restoring logic are implemented and the server side is verified, but the end-to-end delivery of a system notification to a closed browser must be tried in a real browser (delivery depends on the browser/OS and on internet access to the push provider); no refresh tokens; no rate limiting; dev secrets in config; no automated browser/UI tests (state machine and service layer are unit-tested – 31 tests – and `scripts/e2e-check.js` exercises the API, Agent and SignalR; the UI was checked manually); single-node presence; no transactional outbox on the server side; "claim request" is only a message to the dispatcher (the dispatcher still decides and assigns).
 
 ## 10. Bonus – Offline support for technicians (high level)
 
@@ -223,3 +224,7 @@ Things found and corrected during verification (examples of reviewing the AI out
 5. `npm install` failed on a very long Windows path – project moved to a short path.
 6. The first draft only had Web Push as a stub; it was then implemented with VAPID, a service worker that stays silent while a window is visible (SignalR already updated the UI), and removal of expired subscriptions (404/410).
 7. Schema creation was changed from `EnsureCreated` to EF migrations, so schema changes are versioned and an existing database can be upgraded.
+8. A "note on a closed event" returned HTTP 500 because business-rule exceptions were not mapped; they now return 409/400 with the reason.
+9. The SignalR client gave up reconnecting after ~40 s (library default) and the pages logged unhandled HTTP errors while the API restarted; replaced with endless back-off reconnect, a re-sync on reconnect and handled errors.
+10. Comparing the UI with the brief showed gaps that were then closed: the dispatcher could not close/cancel/prioritise from the UI, the technician board showed presence only at page load (now live), and the technician's *available events* list did not update live.
+11. Console "errors" were investigated rather than ignored: the red `ws://…4200` lines are the Angular dev server's hot-reload socket, the rest were the items above; the browser's own `ERR_CONNECTION_REFUSED` lines during an outage cannot be suppressed.

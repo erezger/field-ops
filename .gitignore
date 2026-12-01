@@ -10,3 +10,6 @@ appsettings.Local.json
 .env
 *.db-shm
 *.db-wal
+
+# private notes (never submitted)
+docs/private/

@@ -59,7 +59,7 @@ export class RealtimeService {
     this.hub = hub;
     for (const [name, cb] of this.handlers) hub.on(name, cb);
     hub.onreconnecting(() => this.connected.set(false));
-    hub.onreconnected(() => { this.connected.set(true); onReconnected?.(); });
+    hub.onreconnected(async () => { await this.ready(hub); this.connected.set(true); onReconnected?.(); });
     hub.onclose(() => this.connected.set(false));
     void this.connect(hub, onReconnected);
   }
@@ -69,13 +69,19 @@ export class RealtimeService {
     for (let attempt = 0; this.hub === hub; attempt++) {
       try {
         await hub.start();
+        await this.ready(hub);
         this.connected.set(true);
-        if (attempt > 0) onReconnected?.();   // we missed updates while the server was unreachable
+        onReconnected?.();   // (re)load the state now that live updates are guaranteed to arrive - closes any gap
         return;
       } catch {
         await new Promise(r => setTimeout(r, Math.min(15000, 1000 * 2 ** attempt)));
       }
     }
+  }
+
+  /** Waits until the server has finished registering this connection (see EventsHub.Ready). */
+  private async ready(hub: signalR.HubConnection) {
+    try { await hub.invoke('Ready'); } catch { /* connection dropped meanwhile: the reconnect logic handles it */ }
   }
 
   async stop() {

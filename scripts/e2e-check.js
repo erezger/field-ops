@@ -2,8 +2,10 @@ const signalR=require(require('path').join(__dirname,'..','web','node_modules','
 const J=(m,p,t,b)=>fetch(B+p,{method:m,headers:{'Content-Type':'application/json',...(t&&{Authorization:'Bearer '+t})},body:b?JSON.stringify(b):undefined});
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));let fails=0;
 const ok=(n,c,x='')=>{console.log((c?'PASS ':'FAIL ')+n+(x?'  '+x:''));if(!c)fails++;};
+// realtime messages arrive asynchronously: poll (up to 15 s) instead of sleeping a fixed time
+const okw=async(n,fn,ms=15000)=>{const t=Date.now();let v=false;while(!(v=!!fn())&&Date.now()-t<ms)await sleep(200);ok(n,v);};
 const hub=async(tok,log,events)=>{const c=new signalR.HubConnectionBuilder().withUrl(B+'/hubs/events',{accessTokenFactory:()=>tok}).configureLogging(signalR.LogLevel.None).build();
- for(const e of events)c.on(e,(...a)=>log.push([e,...a]));await c.start();return c;};
+ for(const e of events)c.on(e,(...a)=>log.push([e,...a]));await c.start();await c.invoke('Ready');return c;};
 (async()=>{
  const login=async(u,p)=>(await (await J('POST','/api/auth/login',null,{username:u,password:p})).json());
  const d=await login('dispatcher1','Disp@12345'),t1=await login('tech1','Tech@12345'),t2=await login('tech2','Tech@12345');
@@ -16,36 +18,37 @@ const hub=async(tok,log,events)=>{const c=new signalR.HubConnectionBuilder().wit
  const h2=await hub(t2.token,l2,['EventAssigned','EventUpdated','EventTransferredAway','AvailableEventAdded','AvailableEventRemoved']);
  await sleep(600);
  for(const [name,u] of [['tech1',t1],['tech2',t2]]){ if(wasOnline(u.userId)){console.log('SKIP presence-online check for '+name+' (already online elsewhere)');continue;}
-   ok('dispatcher is told when '+name+' comes online (PresenceChanged)',dl.some(x=>x[0]==='PresenceChanged'&&x[1]===u.userId&&x[2]===true)); }
+   await okw('dispatcher is told when '+name+' comes online (PresenceChanged)',()=>dl.some(x=>x[0]==='PresenceChanged'&&x[1]===u.userId&&x[2]===true)); }
  // 1. source -> agent -> server -> dispatcher
  const ing=await fetch(A+'/ingest/manual-report',{method:'POST',headers:{'X-Source-Key':'dev-source-key-manual','Content-Type':'application/json'},body:JSON.stringify({title:'E2E event',priority:'High'})});
  ok('agent accepts event (202)',ing.status===202);
- await sleep(2500);
+ for(let i=0;i<150&&!dl.some(x=>x[0]==='EventCreated');i++)await sleep(200);   // up to 30 s: the first request after a cold start is slow
  const created=dl.find(x=>x[0]==='EventCreated');ok('dispatcher got EventCreated live',!!created);
+ if(!created){console.log('cannot continue without the first event');process.exit(1);}
  const id=created[1].id;
- await sleep(300);ok('every technician is told about the new free event (AvailableEventAdded)',l1.some(x=>x[0]==='AvailableEventAdded'&&x[1].id===id)&&l2.some(x=>x[0]==='AvailableEventAdded'&&x[1].id===id));
+ await sleep(300);await okw('every technician is told about the new free event (AvailableEventAdded)',()=>l1.some(x=>x[0]==='AvailableEventAdded'&&x[1].id===id)&&l2.some(x=>x[0]==='AvailableEventAdded'&&x[1].id===id));
  ok('bad source key -> 401',(await fetch(A+'/ingest/manual-report',{method:'POST',headers:{'X-Source-Key':'bad','Content-Type':'application/json'},body:'{"title":"x"}'})).status===401);
  ok('invalid payload -> 400',(await fetch(A+'/ingest/manual-report',{method:'POST',headers:{'X-Source-Key':'dev-source-key-manual','Content-Type':'application/json'},body:'{}'})).status===400);
  // 2. technician sees available, claim request
  const av=await (await J('GET','/api/events/available',t1.token)).json();ok('technician sees free event',av.some(e=>e.id===id));
  ok('tech1 cannot see unassigned event in own list',!(await (await J('GET','/api/events',t1.token)).json()).some(e=>e.id===id));
  ok('claim request -> 200',(await J('POST',`/api/events/${id}/claim-request`,t1.token,{})).status===200);
- await sleep(500);ok('dispatcher got NoteAdded(ClaimRequest)',dl.some(x=>x[0]==='NoteAdded'&&x[1].kind==='ClaimRequest'));
+ await sleep(500);await okw('dispatcher got NoteAdded(ClaimRequest)',()=>dl.some(x=>x[0]==='NoteAdded'&&x[1].kind==='ClaimRequest'));
  ok('dispatcher cannot call claim-request -> 403',(await J('POST',`/api/events/${id}/claim-request`,d.token,{})).status===403);
  // 3. assign, transfer
  ok('assign -> 200',(await J('POST',`/api/events/${id}/assign`,d.token,{technicianId:t1.userId})).status===200);
- await sleep(500);ok('tech1 got EventAssigned',l1.some(x=>x[0]==='EventAssigned'));
- ok('other technicians are told the event is no longer free (AvailableEventRemoved)',l2.some(x=>x[0]==='AvailableEventRemoved'&&x[1]===id));
+ await sleep(500);await okw('tech1 got EventAssigned',()=>l1.some(x=>x[0]==='EventAssigned'));
+ await okw('other technicians are told the event is no longer free (AvailableEventRemoved)',()=>l2.some(x=>x[0]==='AvailableEventRemoved'&&x[1]===id));
  ok('tech2 cannot assign -> 403',(await J('POST',`/api/events/${id}/assign`,t2.token,{technicianId:t2.userId})).status===403);
  ok('tech1 status InProgress',(await J('POST',`/api/events/${id}/status`,t1.token,{status:'InProgress'})).status===200);
- await sleep(500);ok('dispatcher alerted when technician changed status (TechnicianStatusChanged)',dl.some(x=>x[0]==='TechnicianStatusChanged'&&x[1].status==='InProgress'&&x[2]==='Tom Technician'));
+ await sleep(500);await okw('dispatcher alerted when technician changed status (TechnicianStatusChanged)',()=>dl.some(x=>x[0]==='TechnicianStatusChanged'&&x[1].status==='InProgress'&&x[2]==='Tom Technician'));
  ok('tech1 note -> 200',(await J('POST',`/api/events/${id}/notes`,t1.token,{text:'On site'})).status===200);
- await sleep(500);ok('dispatcher got NoteAdded(Note)',dl.some(x=>x[0]==='NoteAdded'&&x[1].kind==='Note'));
+ await sleep(500);await okw('dispatcher got NoteAdded(Note)',()=>dl.some(x=>x[0]==='NoteAdded'&&x[1].kind==='Note'));
  ok('tech2 note on foreign event -> 403',(await J('POST',`/api/events/${id}/notes`,t2.token,{text:'hack'})).status===403);
  ok('transfer -> 200',(await J('POST',`/api/events/${id}/transfer`,d.token,{technicianId:t2.userId})).status===200);
  await sleep(600);
- ok('old tech got EventTransferredAway',l1.some(x=>x[0]==='EventTransferredAway'));
- ok('new tech got EventAssigned',l2.some(x=>x[0]==='EventAssigned'));
+ await okw('old tech got EventTransferredAway',()=>l1.some(x=>x[0]==='EventTransferredAway'));
+ await okw('new tech got EventAssigned',()=>l2.some(x=>x[0]==='EventAssigned'));
  ok('tech1 list no longer has the event',!(await (await J('GET','/api/events',t1.token)).json()).some(e=>e.id===id));
  ok('tech2 list has event',(await (await J('GET','/api/events',t2.token)).json()).some(e=>e.id===id));
  ok('tech1 cannot change status now -> 403',(await J('POST',`/api/events/${id}/status`,t1.token,{status:'Closed'})).status===403);
@@ -73,14 +76,14 @@ const hub=async(tok,log,events)=>{const c=new signalR.HubConnectionBuilder().wit
  await J('POST',`/api/events/${ev3Id}/status`,t1.token,{status:'WaitingForInfo'});
  ok('dispatcher closes an event that is waiting for info -> 200',(await J('POST',`/api/events/${ev3Id}/status`,d.token,{status:'Closed'})).status===200);
  await sleep(500);
- ok('technician is told about the close (EventUpdated: Closed)',l1.some(x=>x[0]==='EventUpdated'&&x[1].id===ev3Id&&x[1].status==='Closed'));
+ await okw('technician is told about the close (EventUpdated: Closed)',()=>l1.some(x=>x[0]==='EventUpdated'&&x[1].id===ev3Id&&x[1].status==='Closed'));
  ok('closed event left the dispatcher active list',!(await (await J('GET','/api/events',d.token)).json()).some(e=>e.id===ev3Id));
  // a free event that is cancelled disappears from every technician's available list
  await fetch(A+'/ingest/manual-report',{method:'POST',headers:{'X-Source-Key':'dev-source-key-manual','Content-Type':'application/json'},body:JSON.stringify({title:'Cancel me',priority:'Low'})});
  let cancelId;for(let i=0;i<30&&!cancelId;i++){await sleep(500);cancelId=(await (await J('GET','/api/events',d.token)).json()).find(e=>e.title==='Cancel me')?.id;}
  ok('dispatcher cancels a free event -> 200',(await J('POST',`/api/events/${cancelId}/status`,d.token,{status:'Cancelled'})).status===200);
  await sleep(500);
- ok('technicians are told the cancelled event is gone',l1.some(x=>x[0]==='AvailableEventRemoved'&&x[1]===cancelId)&&l2.some(x=>x[0]==='AvailableEventRemoved'&&x[1]===cancelId));
+ await okw('technicians are told the cancelled event is gone',()=>l1.some(x=>x[0]==='AvailableEventRemoved'&&x[1]===cancelId)&&l2.some(x=>x[0]==='AvailableEventRemoved'&&x[1]===cancelId));
  ok('cancelled event is not in available list',!(await (await J('GET','/api/events/available',t1.token)).json()).some(e=>e.id===cancelId));
  // technicians are listed alphabetically
  const names=(await (await J('GET','/api/technicians',d.token)).json()).map(x=>x.displayName);
@@ -95,7 +98,7 @@ const hub=async(tok,log,events)=>{const c=new signalR.HubConnectionBuilder().wit
  // 6. offline-technician push path doesn't break the request
  h1.stop();await sleep(800);
  if(wasOnline(t1.userId)) console.log('SKIP presence-offline check for tech1 (still online elsewhere)');
- else ok('dispatcher is told when a technician goes offline (PresenceChanged false)',dl.some(x=>x[0]==='PresenceChanged'&&x[1]===t1.userId&&x[2]===false));
+ else await okw('dispatcher is told when a technician goes offline (PresenceChanged false)',()=>dl.some(x=>x[0]==='PresenceChanged'&&x[1]===t1.userId&&x[2]===false));
  const ing2=await fetch(A+'/ingest/manual-report',{method:'POST',headers:{'X-Source-Key':'dev-source-key-manual','Content-Type':'application/json'},body:JSON.stringify({title:'Push path'})});
  await sleep(6000);const ev2=(await (await J('GET','/api/events',d.token)).json()).find(e=>e.title==='Push path');
  ok('assign to offline tech succeeds even if push fails',(await J('POST',`/api/events/${ev2.id}/assign`,d.token,{technicianId:t1.userId})).status===200);

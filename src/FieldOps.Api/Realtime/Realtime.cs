@@ -58,6 +58,13 @@ public class EventsHub(PresenceTracker presence) : Hub
             await Clients.Group(FieldOps.Api.Realtime.Groups.Dispatchers).SendAsync("PresenceChanged", UserId, true);
     }
 
+    /// <summary>
+    /// No-op the client calls right after connecting. SignalR only dispatches hub calls after OnConnectedAsync has
+    /// finished (i.e. after the group memberships above exist), so when this call returns the client is guaranteed to
+    /// receive every later broadcast. Without it, a message sent in the first milliseconds after connect could be missed.
+    /// </summary>
+    public Task Ready() => Task.CompletedTask;
+
     public override async Task OnDisconnectedAsync(Exception? exception)
     {
         var wentOffline = presence.Disconnected(UserId);
