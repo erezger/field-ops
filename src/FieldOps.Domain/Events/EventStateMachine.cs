@@ -12,7 +12,7 @@ public static class EventStateMachine
             [EventStatus.New]            = [EventStatus.Assigned, EventStatus.Cancelled],
             [EventStatus.Assigned]       = [EventStatus.InProgress, EventStatus.Assigned, EventStatus.Cancelled],
             [EventStatus.InProgress]     = [EventStatus.WaitingForInfo, EventStatus.Closed, EventStatus.Assigned, EventStatus.Cancelled],
-            [EventStatus.WaitingForInfo] = [EventStatus.InProgress, EventStatus.Assigned, EventStatus.Cancelled],
+            [EventStatus.WaitingForInfo] = [EventStatus.InProgress, EventStatus.Closed, EventStatus.Assigned, EventStatus.Cancelled],
             [EventStatus.Closed]         = [],
             [EventStatus.Cancelled]      = []
         };

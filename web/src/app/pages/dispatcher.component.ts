@@ -34,7 +34,11 @@ interface HistoryItem { from?: string; to: string; actorName: string; note?: str
             <td>{{ e.createdAtUtc | date:'HH:mm:ss' }}</td>
             <td>{{ e.title }}<br><small>{{ e.location }}</small></td>
             <td>{{ e.source }}</td>
-            <td>{{ e.priority }}</td>
+            <td>
+              <select class="pri" [class]="'pri ' + e.priority.toLowerCase()" [ngModel]="e.priority" (ngModelChange)="setPriority(e, $event)" title="Mark priority">
+                @for (p of priorities; track p) { <option [value]="p">{{ p }}</option> }
+              </select>
+            </td>
             <td>{{ e.status }}</td>
             <td>
               <small>{{ nameOf(e.assignedTechnicianId) }}</small><br>
@@ -48,13 +52,19 @@ interface HistoryItem { from?: string; to: string; actorName: string; note?: str
                 <button (click)="act(e, 'assign')" [disabled]="!choice[e.id]">Assign</button>
               }
             </td>
-            <td><button (click)="showHistory(e)">History</button></td>
+            <td class="acts">
+              @if (e.status === 'InProgress' || e.status === 'WaitingForInfo') { <button (click)="changeStatus(e, 'Closed')" title="Close this event">Close</button> }
+              <button class="danger" (click)="cancel(e)" title="Cancel this event">Cancel</button>
+              <button (click)="showHistory(e)">History</button>
+            </td>
           </tr>
         }
       </tbody>
     </table>
 
-    @if (events().length === 0) {
+    @if (!rt.connected()) {
+      <p class="hint warn">⚠️ Waiting for the server. This page updates by itself as soon as the connection is back.</p>
+    } @else if (events().length === 0) {
       <p class="hint">No active events. In the real system events are not created here: they arrive automatically from
         <strong>external sources</strong> (sensors, other systems, manual reports) through the Agent.
         @if (simulator()) { To try the system, press <strong>+ Add test event</strong>. }</p>
@@ -116,6 +126,9 @@ interface HistoryItem { from?: string; to: string; actorName: string; note?: str
     .board { display:flex; gap:1rem; flex-wrap:wrap } .tech { border:1px solid #ccd; padding:.6rem .9rem; border-radius:6px; display:flex; flex-direction:column }
     .dot { display:inline-block; width:.65rem; height:.65rem; border-radius:50%; background:#999; margin-right:.4rem } .dot.on { background:#1db954 }
     .err { color:#b00020 } .ok { color:#0a7d32 }
+    .acts button { margin-right:.25rem } .danger { color:#991b1b }
+    .pri { padding:.2rem .3rem; border-radius:4px; border:1px solid #bbb } .pri.critical { background:#fde4e4; border-color:#e49a9a } .pri.high { background:#fdeedd; border-color:#e3b27e }
+    .hint.warn { background:#fff6d6; border-color:#e8d48a }
     .hint { background:#eef4fb; border:1px solid #c9dcef; padding:.7rem 1rem; border-radius:6px }
     .head { display:flex; align-items:center; justify-content:space-between }
     .primary { background:#12324a; color:#fff; border:0; padding:.5rem .9rem; border-radius:5px; cursor:pointer }
@@ -129,7 +142,7 @@ interface HistoryItem { from?: string; to: string; actorName: string; note?: str
 })
 export class DispatcherComponent implements OnInit {
   private http = inject(HttpClient);
-  private rt = inject(RealtimeService);
+  protected rt = inject(RealtimeService);
   private route = inject(ActivatedRoute);
   events = signal<EventDto[]>([]);
   technicians = signal<Technician[]>([]);
@@ -184,7 +197,10 @@ export class DispatcherComponent implements OnInit {
       this.toasts.show('new-event', e.title, `${e.priority} priority · from ${e.source}${e.location ? ' · ' + e.location : ''}`);
       this.flashTitle(`New event: ${e.title}`);
     });
-    this.rt.on('EventUpdated', e => this.events.update(l => l.map(x => x.id === e.id ? e : x)));
+    // Closed / cancelled events leave the ACTIVE list; everything else is updated in place
+    this.rt.on('EventUpdated', e => this.events.update(l =>
+      e.status === 'Closed' || e.status === 'Cancelled' ? l.filter(x => x.id !== e.id) : l.map(x => x.id === e.id ? e : x)));
+    this.rt.onPresence((id, online) => this.technicians.update(l => l.map(t => t.id === id ? { ...t, online } : t)));
     this.rt.onTechnicianStatus((e, tech) => {
       const kind = ({ InProgress: 'started', WaitingForInfo: 'waiting', Closed: 'closed', Cancelled: 'cancelled' } as Record<string, ToastKind>)[e.status] ?? 'success';
       const verb = ({ InProgress: 'started working on', WaitingForInfo: 'needs more information about', Closed: 'closed', Cancelled: 'cancelled' } as Record<string, string>)[e.status] ?? 'updated';
@@ -195,12 +211,13 @@ export class DispatcherComponent implements OnInit {
       if (n.kind === 'ClaimRequest') { this.toasts.show('claim', `${n.authorName} asks to take "${e.title}"`, 'Assign it to accept the request'); this.flashTitle('Request to take an event'); }
       else { this.toasts.show('message', `"${e.title}"`, `${n.authorName}: ${n.text}`); this.flashTitle(`Message from ${n.authorName}`); }
     });
-    await this.rt.start(() => this.refresh());   // after a reconnect, re-sync via REST so nothing is missed
+    this.rt.start(() => this.refresh());   // after a reconnect, re-sync via REST so nothing is missed
   }
 
   refresh() {
-    this.http.get<EventDto[]>(`${API}/api/events`).subscribe(l => this.events.set(l));
-    this.http.get<Technician[]>(`${API}/api/technicians`).subscribe(l => this.technicians.set(l));
+    // Failures are expected while the server restarts: the page retries when the live connection returns.
+    this.http.get<EventDto[]>(`${API}/api/events`).subscribe({ next: l => this.events.set(l), error: () => {} });
+    this.http.get<Technician[]>(`${API}/api/technicians`).subscribe({ next: l => this.technicians.set(l), error: () => {} });
   }
 
   countFor(id: string) { return this.events().filter(e => e.assignedTechnicianId === id).length; }
@@ -213,9 +230,31 @@ export class DispatcherComponent implements OnInit {
     });
   }
 
+  changeStatus(e: EventDto, status: string) {
+    this.http.post<EventDto>(`${API}/api/events/${e.id}/status`, { status }).subscribe({
+      next: u => { this.error.set(''); this.applyUpdate(u); },
+      error: err => this.error.set(err.error?.error ?? 'Update failed')
+    });
+  }
+
+  cancel(e: EventDto) {
+    if (confirm(`Cancel "${e.title}"?`)) this.changeStatus(e, 'Cancelled');
+  }
+
+  setPriority(e: EventDto, priority: string) {
+    this.http.post<EventDto>(`${API}/api/events/${e.id}/priority`, { priority }).subscribe({
+      next: u => { this.error.set(''); this.applyUpdate(u); },
+      error: err => { this.error.set(err.error?.error ?? 'Could not change priority'); this.refresh(); }
+    });
+  }
+
+  private applyUpdate(u: EventDto) {
+    this.events.update(l => u.status === 'Closed' || u.status === 'Cancelled' ? l.filter(x => x.id !== u.id) : l.map(x => x.id === u.id ? u : x));
+  }
+
   showHistory(e: EventDto) {
-    this.http.get<HistoryItem[]>(`${API}/api/events/${e.id}/history`).subscribe(h => this.history.set(h));
-    this.http.get<NoteDto[]>(`${API}/api/events/${e.id}/notes`).subscribe(n => this.notes.set(n));
+    this.http.get<HistoryItem[]>(`${API}/api/events/${e.id}/history`).subscribe({ next: h => this.history.set(h), error: () => this.error.set('Could not load the history') });
+    this.http.get<NoteDto[]>(`${API}/api/events/${e.id}/notes`).subscribe({ next: n => this.notes.set(n), error: () => {} });
   }
 
   /** Marks the browser tab so a dispatcher in another tab notices. */

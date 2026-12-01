@@ -54,7 +54,7 @@ public class UserRepository(FieldOpsDbContext db) : IUserRepository
         db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Username == username, ct);
 
     public async Task<IReadOnlyList<User>> ListTechniciansAsync(CancellationToken ct) =>
-        await db.Users.AsNoTracking().Where(u => u.Role == UserRole.Technician).ToListAsync(ct);
+        await db.Users.AsNoTracking().Where(u => u.Role == UserRole.Technician).OrderBy(u => u.DisplayName).ToListAsync(ct);
 }
 
 public class PushSubscriptionRepository(FieldOpsDbContext db) : IPushSubscriptionRepository
@@ -76,6 +76,6 @@ public class PushSubscriptionRepository(FieldOpsDbContext db) : IPushSubscriptio
         await db.SaveChangesAsync(ct);
     }
 
-    public async Task RemoveAsync(string endpoint, CancellationToken ct) =>
-        await db.PushSubscriptions.Where(x => x.Endpoint == endpoint).ExecuteDeleteAsync(ct);
+    public async Task RemoveAsync(string endpoint, CancellationToken ct, Guid? userId = null) =>
+        await db.PushSubscriptions.Where(x => x.Endpoint == endpoint && (userId == null || x.UserId == userId)).ExecuteDeleteAsync(ct);
 }

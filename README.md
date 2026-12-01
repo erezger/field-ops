@@ -9,7 +9,7 @@ src/FieldOps.Infrastructure  EF Core + migrations (SQL Server), password hasher,
 src/FieldOps.Api             REST, JWT, SignalR hub, Agent-key auth        http://localhost:5199
 src/FieldOps.Agent           ingest endpoint + SQLite outbox + forwarder   http://localhost:5300
 web/                         Angular 19 (dispatcher + technician)          http://localhost:4200
-tests/                       xUnit: state machine (16) + service layer (10)
+tests/                       xUnit: state machine (16) + service layer (15)
 scripts/                     run-all.ps1, send-event.ps1
 ```
 
@@ -47,7 +47,7 @@ cd field-ops
 
 dotnet restore
 dotnet build
-dotnet test                      # 26 tests
+dotnet test                      # 31 tests
 
 cd web
 npm ci
@@ -115,7 +115,7 @@ Other things worth trying:
 - Permissions are enforced by the server: a technician token on `/api/events/{id}/assign` returns `403`; an illegal transition (e.g. `New → Closed`) returns `409`.
 
 ### Automated end-to-end check
-With the stack running (section 3), this script runs 32 checks against the real API, Agent and SignalR (source→Agent→server→dispatcher, assignment, transfer, notes, permissions, state-machine rejections, history, push subscription, presence). It needs the web dependencies installed (`npm ci` in `web`, it reuses the SignalR client from there):
+With the stack running (section 3), this script runs ~55 checks against the real API, Agent and SignalR (source→Agent→server→dispatcher, assignment, transfer, notes, priority/close/cancel, live available-events and presence updates, permissions, state-machine rejections, history, push subscription). It needs the web dependencies installed (`npm ci` in `web`, it reuses the SignalR client from there):
 ```powershell
 node scripts\e2e-check.js
 ```
@@ -128,11 +128,24 @@ Use `API_URL` / `AGENT_URL` environment variables if the services run on other p
 | Dispatcher assigns / transfers an event | – | live toast (offline: push); the previous owner is told it moved |
 | Technician starts / pauses (waiting for info) / closes an event | live toast "Tom changed … to InProgress" (browser closed: push) | – |
 | Technician sends a message or asks to take a free event | live toast (browser closed: push) | – |
-| Dispatcher cancels/closes an event of a technician | – | live update (offline: push) |
+| Dispatcher closes/cancels an event of a technician | the event leaves the active list | live update + toast (offline: push) |
+| A new free event arrives / a free event gets assigned or cancelled | – | the **Available events** list changes live |
+| A technician connects / disconnects (last tab closed) | the technician board flips online/offline live | – |
+| Dispatcher changes the priority of an event | – | live update of the card |
 
 Each kind of in-app notification has its own colour, icon and title so it can be recognised at a glance: 🆕 new event (blue), 📌 assignment (indigo), 🔀 moved to another technician (orange), ▶️ work started (teal), ⏸️ needs information (amber, stays until dismissed), ✅ closed (green), 🚫 cancelled (red), 💬 message from technician (purple), ✋ request to take an event (pink, stays until dismissed). Browser push notifications carry the same icon in their title.
 
 When a window of the app is visible the push is suppressed (the live update already showed it), so nobody gets duplicates.
+
+### What each role can do in the UI
+- **Dispatcher:** sees all active events (closed/cancelled ones leave the list), marks **priority**, **assigns / transfers**, **closes** (while in progress or waiting for information) or **cancels** an event, reads the history and technician messages, sees the live online/offline technician board.
+- **Technician:** sees only his own events plus the list of free ones; starts / pauses ("waiting for info") / closes his events, sends messages to the dispatcher, asks to take a free event.
+
+### Notifications and "Enable notifications"
+The notification permission and the push subscription belong to the **browser**, so they survive a page refresh. On every start of a signed-in session the app silently restores the state (🔔 *notifications on*); if the browser blocked notifications it shows 🔕 *notifications blocked*. On logout this browser's subscription is detached from the user, so the next user of the same browser does not receive the previous user's notifications (and gets his own after pressing / restoring).
+
+### If the server is restarted
+Pages stay open: the header shows *reconnecting…* and a notice appears; the connection retries with back-off (1 s … 15 s) forever, then the page reloads its data by itself. The browser's own red `net::ERR_CONNECTION_REFUSED` lines in the console during that time cannot be suppressed by a web page; the application itself logs no errors.
 
 ## 5. Implemented vs. described only
 Implemented: ingestion flow with idempotency and durable outbox, source and user authentication, server-side role enforcement, assignment, transfer, status changes through the state machine with history, technician notes and claim requests, SignalR real-time for both roles, presence tracking, Web Push (VAPID + service worker), Angular UIs, EF migrations, tests.

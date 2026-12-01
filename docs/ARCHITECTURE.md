@@ -91,6 +91,7 @@ stateDiagram-v2
   InProgress --> WaitingForInfo
   WaitingForInfo --> InProgress
   InProgress --> Closed
+  WaitingForInfo --> Closed: dispatcher closes
   InProgress --> Assigned: hand back / transfer
   WaitingForInfo --> Assigned
   InProgress --> Cancelled
@@ -141,13 +142,17 @@ Two separate channels with a single decision point in `EventService`.
 | Assign / transfer | new technician: `EventAssigned`; previous: `EventTransferredAway`; dispatchers: `EventUpdated` | new technician if offline (and the previous one) |
 | Technician changes status | dispatchers: `TechnicianStatusChanged` + `EventUpdated` | dispatchers |
 | Technician note / claim request | dispatchers: `NoteAdded` | dispatchers |
+| Free event appears / is assigned / is cancelled | technicians: `AvailableEventAdded` / `AvailableEventRemoved` (the *available* list; free events are visible to all technicians by design) | – |
+| Technician connects / last connection closes | dispatchers: `PresenceChanged` (live technician board) | – |
+| Dispatcher changes priority | dispatchers + owning technician: `EventUpdated` | – |
 | Dispatcher changes status | technician and dispatchers: `EventUpdated` | assigned technician if offline |
 
 Rationale: the brief requires that the dispatcher is alerted when a technician sends an update on an active event; a status change is such an update, so it is alerted in both channels rather than silently refreshing a table row.
 
-- **How the server knows who is online:** `PresenceTracker` counts live SignalR connections per user (several tabs/devices supported). Online = ≥1 connection. In-memory is enough for one node; multiple nodes need a Redis backplane + shared presence (trade-off noted below).
+- **How the server knows who is online:** `PresenceTracker` counts live SignalR connections per user (several tabs/devices supported). Online = ≥1 connection. The hub notifies dispatchers on the **transition** online→offline / offline→online only (a second browser tab or closing one of two tabs produces no event). In-memory is enough for one node; multiple nodes need a Redis backplane + shared presence (trade-off noted below).
 - **Transition between the modes:** the server always **persists first, notifies second**. For an assignment it sends over SignalR and, if the technician has no connection, also pushes. For new events the dispatcher role receives both channels; the service worker **suppresses the notification when any window of the app is visible** (SignalR already updated it) and uses a `tag` so repeated pushes for the same event collapse into one. When the app reopens or SignalR reconnects, the client re-fetches state over REST, so nothing depends on any notification being delivered.
 - **Subscription storage:** the browser registers `push-sw.js`, subscribes with the VAPID public key, and posts `{endpoint, p256dh, auth}` to `POST /api/push/subscribe` (implemented), stored per user in SQL Server. Endpoints returning 404/410 are deleted. The VAPID public key is served by `GET /api/push/public-key`; the private key stays on the server (dev keys in `appsettings.json` are for local use only).
+- **Lifecycle:** permission and subscription live in the browser, so they survive a refresh; at every start of a signed-in session the app silently re-registers the existing subscription for the *current* user (`PushService.init`), which also moves it to the next user if the browser is shared. On logout the subscription is detached (`POST /api/push/unsubscribe`, only the owner can remove it).
 - **Click-through:** `notificationclick` in the service worker opens/focuses the URL sent in the payload (e.g. `/technician?event={id}`; the page highlights that event) – implemented in `web/public/push-sw.js`.
 - **Why Web Push instead of FCM/SMS/e-mail:** standard, works with the browser closed, no third-party SDK dependency or phone numbers; FCM would be the transport underneath on Chrome anyway. *Trade-off:* iOS Safari requires the PWA to be installed; push delivery is best-effort, hence the REST re-sync.
 
@@ -171,7 +176,7 @@ Rationale: the brief requires that the dispatcher is alerted when a technician s
 | **Central server down** | Agent keeps accepting events (`202`), stores them in the SQLite outbox (WAL, `synchronous=FULL`), retries with backoff; on recovery they are delivered in creation order and de-duplicated by `ExternalId`. *Verified manually:* stopped the API, posted an event (`pending: 1`), restarted, `pending: 0` and the event appears. |
 | **Agent down** | Sources get connection errors and must retry (documented contract of the source). Agent restart loses nothing already accepted. Run it as a service with auto-restart; run two instances behind a load balancer only with separate outboxes (idempotency makes duplicates harmless). |
 | **SQL Server down** | Ingest returns 5xx → Agent keeps the event and retries; EF retry-on-failure covers short blips. |
-| **SignalR connection drops** | Client auto-reconnects, then re-syncs via REST. Meanwhile push (when implemented) covers the gap. |
+| **SignalR connection drops / API restarts** | The client retries forever with capped back-off (1 s → 15 s), shows *reconnecting…* and a notice, and re-fetches its state over REST when the connection is back (verified by stopping and restarting the API while pages were open). Push covers users whose browser is closed. |
 | **Push service unavailable** | Best-effort; the state is in the DB and visible on next load. |
 | **Notification fails after save** | The event is already committed; the failure is logged. *Known gap:* no transactional outbox on the server – a crash between commit and notify loses the notification (not the event). Fix: server-side outbox + dispatcher. |
 

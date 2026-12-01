@@ -13,6 +13,7 @@ public class EventStateMachineTests
     [InlineData(EventStatus.InProgress, EventStatus.WaitingForInfo)]
     [InlineData(EventStatus.WaitingForInfo, EventStatus.InProgress)]
     [InlineData(EventStatus.InProgress, EventStatus.Closed)]
+    [InlineData(EventStatus.WaitingForInfo, EventStatus.Closed)] // e.g. the dispatcher closes an event whose information never arrives
     public void Legal_transitions_are_allowed(EventStatus from, EventStatus to)
     {
         Assert.True(EventStateMachine.CanTransition(from, to));
@@ -23,7 +24,6 @@ public class EventStateMachineTests
     [InlineData(EventStatus.New, EventStatus.Closed)]
     [InlineData(EventStatus.New, EventStatus.InProgress)]
     [InlineData(EventStatus.Assigned, EventStatus.Closed)]
-    [InlineData(EventStatus.WaitingForInfo, EventStatus.Closed)]
     [InlineData(EventStatus.Closed, EventStatus.InProgress)]
     [InlineData(EventStatus.Cancelled, EventStatus.New)]
     public void Illegal_transitions_throw(EventStatus from, EventStatus to)

@@ -10,6 +10,7 @@ namespace FieldOps.Api.Realtime;
 public static class Groups
 {
     public const string Dispatchers = "dispatchers";
+    public const string Technicians = "technicians";
     public static string User(Guid id) => $"user:{id}";
 }
 
@@ -22,12 +23,16 @@ public class PresenceTracker : IPresenceTracker
 {
     private readonly ConcurrentDictionary<Guid, int> _connections = new();
 
-    public void Connected(Guid userId) => _connections.AddOrUpdate(userId, 1, (_, n) => n + 1);
+    /// <summary>Returns true when this is the user's FIRST live connection (offline -> online).</summary>
+    public bool Connected(Guid userId) => _connections.AddOrUpdate(userId, 1, (_, n) => n + 1) == 1;
 
-    public void Disconnected(Guid userId)
+    /// <summary>Returns true when the user's LAST connection closed (online -> offline).</summary>
+    public bool Disconnected(Guid userId)
     {
-        _connections.AddOrUpdate(userId, 0, (_, n) => Math.Max(0, n - 1));
-        if (_connections.TryGetValue(userId, out var n) && n == 0) _connections.TryRemove(new(userId, 0));
+        var left = _connections.AddOrUpdate(userId, 0, (_, n) => Math.Max(0, n - 1));
+        if (left != 0) return false;
+        _connections.TryRemove(new KeyValuePair<Guid, int>(userId, 0));
+        return true;
     }
 
     public bool IsOnline(Guid userId) => _connections.ContainsKey(userId);
@@ -41,18 +46,24 @@ public class EventsHub(PresenceTracker presence) : Hub
 
     public override async Task OnConnectedAsync()
     {
-        presence.Connected(UserId);
+        var cameOnline = presence.Connected(UserId);
         await Groups.AddToGroupAsync(Context.ConnectionId, FieldOps.Api.Realtime.Groups.User(UserId));
         if (Context.User!.IsInRole("Dispatcher"))
             await Groups.AddToGroupAsync(Context.ConnectionId, FieldOps.Api.Realtime.Groups.Dispatchers);
+        if (Context.User!.IsInRole("Technician"))
+            await Groups.AddToGroupAsync(Context.ConnectionId, FieldOps.Api.Realtime.Groups.Technicians);
         await base.OnConnectedAsync();
-        // TODO(stub): broadcast "TechnicianPresenceChanged" to dispatchers for the live technician board.
+        // Live technician board: dispatchers learn immediately when a technician comes online / goes offline.
+        if (cameOnline && Context.User!.IsInRole("Technician"))
+            await Clients.Group(FieldOps.Api.Realtime.Groups.Dispatchers).SendAsync("PresenceChanged", UserId, true);
     }
 
-    public override Task OnDisconnectedAsync(Exception? exception)
+    public override async Task OnDisconnectedAsync(Exception? exception)
     {
-        presence.Disconnected(UserId);
-        return base.OnDisconnectedAsync(exception);
+        var wentOffline = presence.Disconnected(UserId);
+        await base.OnDisconnectedAsync(exception);
+        if (wentOffline && Context.User!.IsInRole("Technician"))
+            await Clients.Group(FieldOps.Api.Realtime.Groups.Dispatchers).SendAsync("PresenceChanged", UserId, false);
     }
 }
 
@@ -60,6 +71,12 @@ public class SignalRRealtimeNotifier(IHubContext<EventsHub> hub) : IRealtimeNoti
 {
     public Task EventCreatedAsync(EventDto e, CancellationToken ct) =>
         hub.Clients.Group(Groups.Dispatchers).SendAsync("EventCreated", e, ct);
+
+    public Task AvailableEventAddedAsync(EventDto e, CancellationToken ct) =>
+        hub.Clients.Group(Groups.Technicians).SendAsync("AvailableEventAdded", e, ct);
+
+    public Task AvailableEventRemovedAsync(Guid eventId, CancellationToken ct) =>
+        hub.Clients.Group(Groups.Technicians).SendAsync("AvailableEventRemoved", eventId, ct);
 
     public Task EventAssignedAsync(EventDto e, Guid technicianId, CancellationToken ct) =>
         Task.WhenAll(
@@ -82,5 +99,7 @@ public class SignalRRealtimeNotifier(IHubContext<EventsHub> hub) : IRealtimeNoti
         e.AssignedTechnicianId is { } t
             ? Task.WhenAll(hub.Clients.Group(Groups.Dispatchers).SendAsync("EventUpdated", e, ct),
                            hub.Clients.Group(Groups.User(t)).SendAsync("EventUpdated", e, ct))
-            : hub.Clients.Group(Groups.Dispatchers).SendAsync("EventUpdated", e, ct);
+            : Task.WhenAll(hub.Clients.Group(Groups.Dispatchers).SendAsync("EventUpdated", e, ct),
+                           // e.g. a free event was cancelled: it must disappear from every technician's "available" list
+                           hub.Clients.Group(Groups.Technicians).SendAsync("AvailableEventRemoved", e.Id, ct));
 }

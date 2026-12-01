@@ -83,6 +83,12 @@ public class EventsController(IEventService svc, IEventRepository repo) : Contro
     public async Task<EventDto> ChangeStatus(Guid id, StatusRequest r, CancellationToken ct) =>
         await svc.ChangeStatusAsync(id, r.Status, UserId, UserName, Role, r.Note, ct);
 
+    public record PriorityRequest(EventPriority Priority);
+    /// <summary>Dispatcher marks the priority of an active event.</summary>
+    [HttpPost("{id:guid}/priority"), Authorize(Policy = "Dispatcher")]
+    public async Task<EventDto> SetPriority(Guid id, PriorityRequest r, CancellationToken ct) =>
+        await svc.SetPriorityAsync(id, r.Priority, ct);
+
     /// <summary>Free (unassigned) events a technician may ask to take.</summary>
     [HttpGet("available"), Authorize(Policy = "Technician")]
     public async Task<IReadOnlyList<EventDto>> Available(CancellationToken ct) => await svc.ListAvailableAsync(ct);
@@ -125,6 +131,16 @@ public class TechniciansController(IUserRepository users, IPresenceTracker prese
 public class PushController(IPushSubscriptionRepository subs, FieldOps.Infrastructure.Notifications.PushOptions options) : ControllerBase
 {
     public record SubscribeRequest(string Endpoint, string P256dh, string Auth);
+
+    public record UnsubscribeRequest(string Endpoint);
+
+    /// <summary>Removes this browser's subscription for the current user (called on logout).</summary>
+    [HttpPost("unsubscribe")]
+    public async Task<IActionResult> Unsubscribe(UnsubscribeRequest r, CancellationToken ct)
+    {
+        await subs.RemoveAsync(r.Endpoint, ct, Guid.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!));
+        return NoContent();
+    }
 
     /// <summary>VAPID public key the browser needs to create a subscription (the private key never leaves the server).</summary>
     [HttpGet("public-key")]

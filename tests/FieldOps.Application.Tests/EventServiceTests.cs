@@ -26,6 +26,8 @@ internal sealed class FakeRealtime : IRealtimeNotifier
 {
     public List<string> Calls = [];
     public Task EventCreatedAsync(EventDto e, CancellationToken ct) { Calls.Add("created"); return Task.CompletedTask; }
+    public Task AvailableEventAddedAsync(EventDto e, CancellationToken ct) { Calls.Add("avail+"); return Task.CompletedTask; }
+    public Task AvailableEventRemovedAsync(Guid id, CancellationToken ct) { Calls.Add("avail-"); return Task.CompletedTask; }
     public Task EventAssignedAsync(EventDto e, Guid t, CancellationToken ct) { Calls.Add($"assigned:{t}"); return Task.CompletedTask; }
     public Task EventUpdatedAsync(EventDto e, CancellationToken ct) { Calls.Add("updated"); return Task.CompletedTask; }
     public Task EventTransferredAsync(EventDto e, Guid from, Guid to, CancellationToken ct) { Calls.Add($"transferred:{from}>{to}"); return Task.CompletedTask; }
@@ -76,7 +78,7 @@ public class EventServiceTests
         var b = await Svc().IngestAsync(Req(id), default);
         Assert.Equal(a.Id, b.Id);
         Assert.Single(_repo.Events);
-        Assert.Single(_rt.Calls);   // no second notification for a retried event
+        Assert.Equal(2, _rt.Calls.Count);   // one delivery (dispatchers + technicians); the retry sent nothing more
     }
 
     [Fact]
@@ -155,6 +157,38 @@ public class EventServiceTests
         _push.Calls.Clear();
         await Svc(online: Tech1).ChangeStatusAsync(ev2.Id, EventStatus.Cancelled, Disp, "Dana", UserRole.Dispatcher, null, default);
         Assert.DoesNotContain($"user:{Tech1}", _push.Calls);
+    }
+
+    [Fact]
+    public async Task Technicians_are_told_when_a_free_event_appears_and_when_it_stops_being_free()
+    {
+        var ev = await Svc().IngestAsync(Req(), default);
+        Assert.Contains("avail+", _rt.Calls);              // shows up in every technician's "available" list
+        await Svc().AssignAsync(ev.Id, Tech1, Disp, "Dana", default);
+        Assert.Contains("avail-", _rt.Calls);              // and disappears once somebody owns it
+    }
+
+    [Fact]
+    public async Task Dispatcher_can_change_priority_of_an_active_event_only()
+    {
+        var ev = await Svc().IngestAsync(Req(), default);
+        var changed = await Svc().SetPriorityAsync(ev.Id, EventPriority.Critical, default);
+        Assert.Equal(EventPriority.Critical, changed.Priority);
+        Assert.Contains("updated", _rt.Calls);
+
+        await Svc().ChangeStatusAsync(ev.Id, EventStatus.Cancelled, Disp, "Dana", UserRole.Dispatcher, null, default);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Svc().SetPriorityAsync(ev.Id, EventPriority.Low, default));
+    }
+
+    [Fact]
+    public async Task Dispatcher_can_close_an_event_that_is_waiting_for_information()
+    {
+        var ev = await Svc().IngestAsync(Req(), default);
+        await Svc().AssignAsync(ev.Id, Tech1, Disp, "Dana", default);
+        await Svc().ChangeStatusAsync(ev.Id, EventStatus.InProgress, Tech1, "Tom", UserRole.Technician, null, default);
+        await Svc().ChangeStatusAsync(ev.Id, EventStatus.WaitingForInfo, Tech1, "Tom", UserRole.Technician, null, default);
+        var closed = await Svc().ChangeStatusAsync(ev.Id, EventStatus.Closed, Disp, "Dana", UserRole.Dispatcher, "no answer", default);
+        Assert.Equal(EventStatus.Closed, closed.Status);
     }
 
     [Fact]

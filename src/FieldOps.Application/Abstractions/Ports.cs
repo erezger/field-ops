@@ -29,7 +29,8 @@ public interface IPushSubscriptionRepository
     Task<IReadOnlyList<PushSubscription>> ListForUserAsync(Guid userId, CancellationToken ct);
     Task<IReadOnlyList<PushSubscription>> ListForRoleAsync(UserRole role, CancellationToken ct);
     Task UpsertAsync(PushSubscription s, CancellationToken ct);
-    Task RemoveAsync(string endpoint, CancellationToken ct);
+    /// <summary>Deletes a subscription. When userId is given only that user's own subscription can be removed.</summary>
+    Task RemoveAsync(string endpoint, CancellationToken ct, Guid? userId = null);
 }
 
 /// <summary>Real-time channel for CONNECTED users (SignalR). Implemented in the Api project.</summary>
@@ -40,6 +41,10 @@ public interface IRealtimeNotifier
     Task EventUpdatedAsync(EventDto e, CancellationToken ct);
     /// <summary>Both the previous and the new technician (and dispatchers) get an immediate update.</summary>
     Task EventTransferredAsync(EventDto e, Guid fromTechnicianId, Guid toTechnicianId, CancellationToken ct);
+    /// <summary>A free event appeared (technicians see free events so they can ask to take them).</summary>
+    Task AvailableEventAddedAsync(EventDto e, CancellationToken ct);
+    /// <summary>A free event is no longer free (assigned or cancelled).</summary>
+    Task AvailableEventRemovedAsync(Guid eventId, CancellationToken ct);
     /// <summary>A technician changed the status of an event (started, waiting for info, closed...): dispatchers get an alert.</summary>
     Task TechnicianStatusChangedAsync(EventDto e, string technicianName, CancellationToken ct);
     /// <summary>A technician note or claim request reached the dispatchers.</summary>

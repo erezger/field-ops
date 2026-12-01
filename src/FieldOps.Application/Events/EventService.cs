@@ -11,6 +11,7 @@ public interface IEventService
     Task<IReadOnlyList<EventDto>> ListForAsync(Guid userId, UserRole role, CancellationToken ct);
     Task<IReadOnlyList<EventDto>> ListAvailableAsync(CancellationToken ct);
     Task<EventDto> AssignAsync(Guid eventId, Guid technicianId, Guid dispatcherId, string dispatcherName, CancellationToken ct);
+    Task<EventDto> SetPriorityAsync(Guid eventId, EventPriority priority, CancellationToken ct);
     Task<EventDto> TransferAsync(Guid eventId, Guid toTechnicianId, Guid dispatcherId, string dispatcherName, CancellationToken ct);
     Task<EventDto> ChangeStatusAsync(Guid eventId, EventStatus to, Guid actorId, string actorName, UserRole role, string? note, CancellationToken ct);
     Task<NoteDto> AddNoteAsync(Guid eventId, string text, Guid technicianId, string technicianName, CancellationToken ct);
@@ -31,6 +32,7 @@ public class EventService(IEventRepository events, IRealtimeNotifier realtime, I
 
         var dto = e.ToDto();
         await realtime.EventCreatedAsync(dto, ct);   // connected dispatchers (SignalR)
+        await realtime.AvailableEventAddedAsync(dto, ct);   // technicians can see free events and ask to take them
         await push.NotifyRoleAsync(UserRole.Dispatcher, "🆕 New event", e.Title, $"/dispatcher?event={e.Id}", ct); // closed browsers (Web Push)
         return dto;
     }
@@ -54,9 +56,21 @@ public class EventService(IEventRepository events, IRealtimeNotifier realtime, I
         await events.SaveChangesAsync(ct);
         var dto = e.ToDto();
         await realtime.EventAssignedAsync(dto, technicianId, ct);
+        await realtime.AvailableEventRemovedAsync(e.Id, ct);   // no longer free for the other technicians
         // Assignment must reach the technician regardless of connection state.
         if (!presence.IsOnline(technicianId))
             await push.NotifyUserAsync(technicianId, "📌 New assignment", e.Title, $"/technician?event={e.Id}", ct);
+        return dto;
+    }
+
+    public async Task<EventDto> SetPriorityAsync(Guid eventId, EventPriority priority, CancellationToken ct)
+    {
+        var e = await Load(eventId, ct);
+        if (!e.IsActive) throw new InvalidOperationException("Event is no longer active");
+        e.SetPriority(priority);
+        await events.SaveChangesAsync(ct);
+        var dto = e.ToDto();
+        await realtime.EventUpdatedAsync(dto, ct);
         return dto;
     }
 
